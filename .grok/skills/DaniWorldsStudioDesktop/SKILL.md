@@ -234,6 +234,12 @@ If only this skill changed, do not tell them to rebuild.
 | 3–5 | A1–A3 | Audio. Same selection vector as video. |
 | 6 | GS | Green screen. Not a video composite track. |
 
+Project → Add can add up to **5** extra channels of each of Audio, Green Screen, and FX. There is no extra BUS and no extra video. The items are **Audio Channel**, **Green Screen Channel**, and **FX Channel**. Each item disables at 5. There is no remove command. Counts are `gExtraAudio`, `gExtraGs`, `gExtraFx` (0–5), saved as `CH a g f`. Old projects omit `CH` and stay at 0, so the ladders stay GS, V1, V2, V3 and A1, A2, A3.
+
+Extra audio is tracks **7–11** (A4–A8), only the first `gExtraAudio` are drawn. Extra green screen is tracks **12–16** (GS2–GS6). Do not renumber 0–6. FX rows are `OverlayFx.lane` 0–5 (0 is the original FX). The `O` line ends with that lane as an optional integer. Do not put the lane on the `N` line. Empty added lanes persist through `CH` even with no clips. After load, a count rises if a clip or an overlay needs a higher lane.
+
+With no extras, the picture ladder is still GS, V1, V2, V3 and audio is still A1, A2, A3. With extras, picture top to bottom is GS, GS2…GS6, V1, V2, V3, and audio is A1…A3 then A4…A8. `FollowLeaderChannel` steps audio by audio-slot, so A3 (track 5) to A4 (track 7) is one step. `track >= 3` still means "not a video picture" in `TopPictureAt`, `ClipBelow`, and `OverlapPartner`. Do not treat an extra green-screen track as video. `IsGsTrack` is track 6 plus the extra GS tracks that are on. Contain, refit, the green-screen panel, and a drag onto GS use that. One clip per GS lane (last hit, same as `FindGsClip`). Preview keeps `playerGS` for track 6 and adds `gsMore[5]` for the extras. Draw and export the extras first, then the original, so GS stays on top. Every FX lane still stamps; the lane is only which row the bar is on. Undo stores the three counts, and `lane` is on the overlay. Added audio lanes do not grow, same as A1–A3.
+
 Lowest video index wins visually. `ClipBelow(above, t)` is the next video clip
 under `above` at time `t`. There is a **forward declaration** (export calls it
 before the definition). Do not delete the forward declaration.
@@ -476,8 +482,8 @@ Subtitles: `selectedSub` plus `subSelection`.
 - Trim stays single-item.
 - A vertical drag moves the **whole clip selection** by the same channel step
   as the grabbed clip (`FollowLeaderChannel`), and only when that step lands
-  on a real channel. Picture ladder, top to bottom: GS, V1, V2, V3. Audio:
-  A1, A2, A3. A clip whose next channel does not exist stays. Right-click
+  on a real channel. Picture ladder, top to bottom, with no extra channels: GS, V1, V2, V3. Audio:
+  A1, A2, A3. Extra channels extend that ladder (see Tracks). A clip whose next channel does not exist stays. Right-click
   **Channel up** / **Channel down** is one step of the same ladder.
 - `SnapTime` / `SnapStart` skip indices in `groupSkip`.
 - Clamp the group so nothing starts before 0 (`ApplyGroupDelta`).

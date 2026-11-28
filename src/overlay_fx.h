@@ -18,6 +18,7 @@ struct OverlayFx {
     float amount = 0.7f;
     int dir = 1;
     float knob[4] = {};
+    int lane = 0;
     bool rec = false;
     bool holdOn[7] = {};
     float hold[7] = {};

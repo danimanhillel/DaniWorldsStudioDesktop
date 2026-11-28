@@ -95,7 +95,10 @@ ripple insert, or panels-above-timeline.
   Horizontal scroll stays shared (`tlbody` scroll, ruler follows). BUS uses
   the same `SameLine(46)` time origin as FX, GS, SUBS, and V/A. Do not add
   the child padding on top of that, or time 0 sits to the right and cannot
-  be dragged back onto the other lanes.
+  be dragged back onto the other lanes. Project → Add can add up to 5 extra
+  Audio, Green Screen, or FX channels (not BUS, not video). Saved as `CH`.
+  Extra ids are audio 7–11 and GS 12–16. FX uses `OverlayFx.lane`. With no
+  extras the ladders stay GS, V1, V2, V3 and A1, A2, A3.
 - Preview keeps more seconds ahead (small clips 14s, large clips 9s / 11s
   source). An empty click unselects only when more than one object is
   selected. Dropping an effect does not open its side panel.

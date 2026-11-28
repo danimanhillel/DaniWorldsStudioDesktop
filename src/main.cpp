@@ -181,6 +181,24 @@ struct SubStyle {
 };
 
 const int kGsTrack = 6;
+const int kExtraAudio0 = 7;
+const int kExtraGs0 = 12;
+int gExtraAudio = 0;
+int gExtraGs = 0;
+int gExtraFx = 0;
+
+static bool IsVideoTrack(int track) { return track >= 0 && track <= 2; }
+static bool IsAudioTrack(int track) {
+    return (track >= 3 && track <= 5) || (track >= kExtraAudio0 && track < kExtraAudio0 + gExtraAudio);
+}
+static bool IsGsTrack(int track) {
+    return track == kGsTrack || (track >= kExtraGs0 && track < kExtraGs0 + gExtraGs);
+}
+static int GsSlotOf(int track) {
+    if (track == kGsTrack) return 0;
+    if (track >= kExtraGs0 && track < kExtraGs0 + gExtraGs) return 1 + (track - kExtraGs0);
+    return -1;
+}
 
 std::vector<MediaItem> media;
 std::vector<Clip> clips;
@@ -273,10 +291,10 @@ int marqueeKind = 0;
 ImVec2 marqueeStart(0, 0);
 bool marqueeLive = false;
 bool marqueeMoved = false;
-ImVec2 trackLanePos[6];
+ImVec2 trackLanePos[17];
 float tlTrackH = 42.0f;
 float tlViewW = 640.0f;
-float trackLaneH[6] = {78, 78, 78, 78, 78, 78};
+float trackLaneH[17] = {78, 78, 78, 78, 78, 78};
 float gsChildH = 78.0f;
 static const float kClipBody = 52.0f;
 static const float kClipWave = 36.0f;
@@ -305,6 +323,12 @@ ImVec4 subPanelRect(0, 0, 0, 0);
 ImVec4 subStyleRect(0, 0, 0, 0);
 float gsOriginX = 0.0f;
 float gsLaneY = 0.0f;
+float gsOriginSlot[6] = {};
+float gsLaneYSlot[6] = {};
+float gsHSlot[6] = {};
+float fxOriginSlot[6] = {};
+float fxLaneYSlot[6] = {};
+float fxLaneHSlot[6] = {};
 float subsOriginX = 0.0f;
 float subsLaneY = 0.0f;
 int draggingSub = -1;
@@ -1061,7 +1085,7 @@ struct PreviewRam {
         }
         for (int i = 0; i < (int)clips.size(); i++) {
             const Clip& c = clips[i];
-            if (c.track >= 3 && c.track != kGsTrack) continue;
+            if (c.track >= 3 && !IsGsTrack(c.track)) continue;
             if (c.mediaId < 0 || c.mediaId >= (int)media.size()) continue;
             if (media[c.mediaId].type == "audio") continue;
             if (IsSolidPath(media[c.mediaId].path)) continue;
@@ -1254,6 +1278,10 @@ int nextClipIdx = -1;
 VideoPlayer* playerGS = nullptr;
 int playingGsClip = -1;
 int playingGsMedia = -1;
+VideoPlayer* gsMore[5] = {};
+int gsMoreClip[5] = {-1, -1, -1, -1, -1};
+int gsMoreMedia[5] = {-1, -1, -1, -1, -1};
+int gsMoreDraw[5] = {-1, -1, -1, -1, -1};
 VideoPlayer* playerLib = nullptr;
 int libPlayId = -1;
 std::vector<int> mediaSel;
@@ -1858,9 +1886,13 @@ static bool ClipCanSpeak(int ci) {
 }
 
 static const char* TrackLabel(int track) {
-    const char* names[] = {"V1", "V2", "V3", "A1", "A2", "A3", "GS"};
-    if (track < 0 || track > 6) return "clip";
-    return names[track];
+    static const char* base[] = {"V1", "V2", "V3", "A1", "A2", "A3", "GS"};
+    static const char* extraA[] = {"A4", "A5", "A6", "A7", "A8"};
+    static const char* extraG[] = {"GS2", "GS3", "GS4", "GS5", "GS6"};
+    if (track >= 0 && track <= 6) return base[track];
+    if (track >= 7 && track <= 11) return extraA[track - 7];
+    if (track >= 12 && track <= 16) return extraG[track - 12];
+    return "clip";
 }
 
 static void BuildSpeechSpans(const std::vector<float>& pcm, std::vector<std::pair<int, int>>& spans) {
@@ -2123,7 +2155,7 @@ static void AsrPump() {
             snprintf(line, sizeof(line), "clip %d %s start=%.2f dur=%.2f %s %s",
                      i, TrackLabel(c.track), c.startTime, c.duration, why, path.c_str());
             AsrLog(line);
-            if (why[0] == 'q' && c.track >= 0 && c.track <= 6) asrList.push_back(i);
+            if (why[0] == 'q' && (IsVideoTrack(c.track) || IsAudioTrack(c.track) || IsGsTrack(c.track))) asrList.push_back(i);
         }
         std::sort(asrList.begin(), asrList.end(), [](int a, int b) {
             if (clips[a].track != clips[b].track) return clips[a].track < clips[b].track;
@@ -3370,14 +3402,18 @@ static void BlendChromaPlaced(uint8_t* dst, int dw, int dh, const uint8_t* src, 
     }
 }
 
-static int FindGsClip(float t) {
+static int FindGsOnTrack(int track, float t) {
     int hit = -1;
     for (int i = 0; i < (int)clips.size(); i++) {
-        if (clips[i].track != kGsTrack) continue;
+        if (clips[i].track != track) continue;
         if (t < clips[i].startTime || t >= clips[i].startTime + clips[i].duration) continue;
         hit = i;
     }
     return hit;
+}
+
+static int FindGsClip(float t) {
+    return FindGsOnTrack(kGsTrack, t);
 }
 
 static int FindSub(float t) {
@@ -3720,35 +3756,41 @@ static void ReleaseGsImageContain(Clip& c) {
 
 static void RefitAutoGsImages() {
     for (Clip& c : clips)
-        if (c.track == kGsTrack && c.gsFit == 1) ContainGsImage(c);
+        if (IsGsTrack(c.track) && c.gsFit == 1) ContainGsImage(c);
 }
 
 static void BakeLoadedGsImages() {
     for (Clip& c : clips) {
-        if (c.track != kGsTrack || !IsImportedStill(c) || c.gsFit == 2) continue;
+        if (!IsGsTrack(c.track) || !IsImportedStill(c) || c.gsFit == 2) continue;
         if (c.gsFit == 1 || GsScaleIdentity(c)) ContainGsImage(c);
     }
 }
 
 static int PictureSlot(int track) {
     if (track == kGsTrack) return 0;
-    if (track >= 0 && track < 3) return track + 1;
+    if (track >= kExtraGs0 && track < kExtraGs0 + gExtraGs) return 1 + (track - kExtraGs0);
+    if (track >= 0 && track <= 2) return 1 + gExtraGs + track;
     return -1;
 }
 
 static int SlotToPicture(int slot) {
+    if (slot < 0) return -1;
     if (slot == 0) return kGsTrack;
-    if (slot >= 1 && slot <= 3) return slot - 1;
+    if (slot <= gExtraGs) return kExtraGs0 + (slot - 1);
+    int v = slot - 1 - gExtraGs;
+    if (v >= 0 && v <= 2) return v;
     return -1;
 }
 
 static int AudioSlot(int track) {
     if (track >= 3 && track <= 5) return track - 3;
+    if (track >= kExtraAudio0 && track < kExtraAudio0 + gExtraAudio) return 3 + (track - kExtraAudio0);
     return -1;
 }
 
 static int SlotToAudio(int slot) {
     if (slot >= 0 && slot <= 2) return slot + 3;
+    if (slot >= 3 && slot < 3 + gExtraAudio) return kExtraAudio0 + (slot - 3);
     return -1;
 }
 
@@ -3758,9 +3800,11 @@ static void MoveClipTrack(int idx, int dest) {
     if (c.track == dest) return;
     int prev = c.track;
     c.track = dest;
-    if (dest == kGsTrack && prev != kGsTrack) {
+    bool onto = IsGsTrack(dest);
+    bool left = IsGsTrack(prev);
+    if (onto && !left) {
         if (c.gsFit != 2 && GsScaleIdentity(c)) ContainGsImage(c);
-    } else if (prev == kGsTrack && dest != kGsTrack) {
+    } else if (left && !onto) {
         ReleaseGsImageContain(c);
     }
 }
@@ -3792,7 +3836,7 @@ static void FollowLeaderChannel(int leader, int prevTrack) {
     int delta = 0;
     int ps = PictureSlot(prevTrack), ns = PictureSlot(now);
     if (ps >= 0 && ns >= 0) delta = ns - ps;
-    else if (AudioSlot(prevTrack) >= 0 && AudioSlot(now) >= 0) delta = now - prevTrack;
+    else if (AudioSlot(prevTrack) >= 0 && AudioSlot(now) >= 0) delta = AudioSlot(now) - AudioSlot(prevTrack);
     else return;
     if (delta == 0) return;
     struct Move { int idx; int dest; };
@@ -4660,7 +4704,12 @@ void ExportSession::Step() {
         int idx = OpenDec(c.mediaId);
         if (EnsureFrame(c.mediaId, 0)) BlitToCanvas(idx, &c, OpacityAt(c, (float)t - c.startTime));
     }
-    int gs = FindGsClip((float)t);
+    int gsList[6];
+    int gsN = 0;
+    for (int s = gExtraGs - 1; s >= 0; s--) gsList[gsN++] = FindGsOnTrack(kExtraGs0 + s, (float)t);
+    gsList[gsN++] = FindGsClip((float)t);
+    for (int gi = 0; gi < gsN; gi++) {
+    int gs = gsList[gi];
     if (gs >= 0) {
         const Clip& c = clips[gs];
         float speed = std::max(0.05f, c.speed);
@@ -4682,6 +4731,7 @@ void ExportSession::Step() {
                 canvas.swap(base);
             }
         }
+    }
     }
     OverlayStamp(canvas.data(), w, h, (float)t);
     if (const BusSegment* bs = BusAt((float)t)) GradeCanvas(canvas.data(), w, h, *bs, frameIndex);
@@ -5384,9 +5434,16 @@ static float XformEffectScale(int clip, int top) {
     return 1.0f;
 }
 
+static bool IsLiveGsClip(int clip) {
+    if (clip < 0) return false;
+    if (clip == gsDrawClip) return true;
+    for (int s = 0; s < 5; s++) if (gsMoreDraw[s] == clip) return true;
+    return false;
+}
+
 static bool XformOnScreen(int clip, int top, int plate) {
     if (clip < 0 || clip >= (int)clips.size()) return false;
-    if (clip == top || clip == plate || clip == gsDrawClip || clip == playingClip) return true;
+    if (clip == top || clip == plate || IsLiveGsClip(clip) || clip == playingClip) return true;
     if (fxOther >= 0 && clip == playingClipB) return true;
     for (int i = 0; i < bgShowN; i++) if (bgShow[i] == clip) return true;
     return false;
@@ -5403,7 +5460,7 @@ struct XformGeom {
 static XformGeom MakeXformGeom(int clip, int top) {
     XformGeom g;
     if (!previewFrameValid || clip < 0 || clip >= (int)clips.size()) return g;
-    if (clip == gsDrawClip) {
+    if (IsLiveGsClip(clip)) {
         g.box0 = fitValid ? fitA : previewFrameMin;
         g.box1 = fitValid ? fitB : previewFrameMax;
     } else {
@@ -6930,8 +6987,10 @@ static void ApplyMarquee(ImVec2 m) {
     };
     for (int i = 0; i < (int)clips.size(); i++) {
         int tr = clips[i].track;
-        if (tr >= 0 && tr < 6) consider(i, trackLanePos[tr].x, trackLanePos[tr].y);
-        else if (tr == kGsTrack) consider(i, gsOriginX, gsLaneY + 4.0f);
+        int slot = GsSlotOf(tr);
+        if (slot >= 0) consider(i, gsOriginSlot[slot], gsLaneYSlot[slot] + 4.0f);
+        else if ((IsVideoTrack(tr) || IsAudioTrack(tr)) && tr < 17 && trackLaneH[tr] > 1.0f)
+            consider(i, trackLanePos[tr].x, trackLanePos[tr].y);
     }
     for (int i = 0; i < (int)subs.size(); i++) {
         float x = subsOriginX + subs[i].start * pixelsPerSecond;
@@ -7669,6 +7728,55 @@ void SyncGreen() {
 #endif
 }
 
+static void SyncExtraGreens() {
+#ifdef HAVE_FFMPEG
+    for (int s = 0; s < 5; s++) {
+        if (s >= gExtraGs) { gsMoreDraw[s] = -1; continue; }
+        int hit = FindGsOnTrack(kExtraGs0 + s, currentTime);
+        gsMoreDraw[s] = hit;
+        if (hit < 0) continue;
+        int mid = clips[hit].mediaId;
+        if (mid < 0 || mid >= (int)media.size()) { gsMoreDraw[s] = -1; continue; }
+        if (!gsMore[s]) gsMore[s] = new VideoPlayer();
+        VideoPlayer* pl = gsMore[s];
+        bool image = media[mid].type == "image";
+        float mediaT = image ? 0.0f : clips[hit].sourceOffset + ClipLocalTime(hit, currentTime) * std::max(0.05f, clips[hit].speed);
+        if (gRam.Present(pl, mid, mediaT)) {
+            gsMoreMedia[s] = mid;
+            gsMoreClip[s] = hit;
+            continue;
+        }
+        if (gsMoreClip[s] != hit || gsMoreMedia[s] != mid || !pl->fmtCtx) {
+            if (!pl->Open(media[mid].path)) { gsMoreDraw[s] = -1; continue; }
+            gsMoreMedia[s] = mid;
+            gsMoreClip[s] = hit;
+        }
+        if (image) {
+            if (!pl->hasFrame) {
+                if (!pl->GrabFrame()) {
+                    pl->Seek(0);
+                    pl->GrabFrame();
+                }
+            }
+            continue;
+        }
+        bool ahead = pl->lastPts >= 0.0 && mediaT + 0.12f < (float)pl->lastPts;
+        if (pl->lastPts < 0.0 || ahead) {
+            pl->Seek(std::max(0.0f, mediaT));
+            pl->GrabFrame();
+        }
+        int limit = ((float)pl->lastPts + 0.08f < mediaT) ? 120 : 2;
+        int guard = 0;
+        while (pl->lastPts >= 0.0 && (float)pl->lastPts + 0.0005f < mediaT && guard < limit) {
+            if (!pl->GrabFrame()) break;
+            guard++;
+        }
+    }
+#else
+    for (int s = 0; s < 5; s++) gsMoreDraw[s] = -1;
+#endif
+}
+
 void ApplyTrim(int idx, float mouseX) {
     if (idx < 0 || idx >= (int)clips.size()) return;
     Clip& c = clips[idx];
@@ -8391,7 +8499,21 @@ static void RunFxLook(OverlayFx& o) {
     ImGui::PopStyleColor(4);
 }
 
+static void CloseExtraGsPlayers() {
+#ifdef HAVE_FFMPEG
+    for (int s = 0; s < 5; s++) {
+        if (gsMore[s]) gsMore[s]->Close();
+        gsMoreClip[s] = -1;
+        gsMoreMedia[s] = -1;
+        gsMoreDraw[s] = -1;
+    }
+#endif
+}
+
 void ClearProject() {
+    gExtraAudio = 0;
+    gExtraGs = 0;
+    gExtraFx = 0;
     for (auto& m : media) {
         if (m.thumb) { glDeleteTextures(1, &m.thumb); m.thumb = 0; }
     }
@@ -8443,6 +8565,7 @@ void ClearProject() {
     if (playerUnder) playerUnder->Close();
     if (playerNext) playerNext->Close();
     if (playerGS) playerGS->Close();
+    CloseExtraGsPlayers();
     if (playerLib) playerLib->Close();
     gRam.Clear();
     libPlayId = -1;
@@ -8490,6 +8613,7 @@ void RemoveMedia(int id) {
     if (playerUnder) playerUnder->Close();
     if (playerNext) playerNext->Close();
     if (playerGS) playerGS->Close();
+    CloseExtraGsPlayers();
     if (playerLib) playerLib->Close();
     gRam.Forget(id);
     libPlayId = -1;
@@ -8545,6 +8669,7 @@ void StopIfFinished() {
         if (player) player->lastPts = -1;
         if (playerB) playerB->lastPts = -1;
         if (playerGS) playerGS->lastPts = -1;
+        for (int s = 0; s < 5; s++) if (gsMore[s]) gsMore[s]->lastPts = -1;
         if (playerNext) playerNext->lastPts = -1;
 #endif
         return;
@@ -8568,6 +8693,7 @@ bool SaveProject(const std::string& path) {
     fprintf(f, "pps %.3f\n", pixelsPerSecond);
     fprintf(f, "master %.4f\n", masterGain);
     fprintf(f, "aspect %d\n", exAspect);
+    fprintf(f, "CH %d %d %d\n", gExtraAudio, gExtraGs, gExtraFx);
     for (const auto& m : media) {
         std::string p = m.path;
         for (char& ch : p) if (ch == '\n' || ch == '\r') ch = ' ';
@@ -8596,8 +8722,8 @@ bool SaveProject(const std::string& path) {
                 b.saturation, b.shadow, b.grain, b.sharpen);
     }
     for (const auto& o : gOverlays) {
-        fprintf(f, "O %d %.4f %.4f %.3f %.3f %.3f %.2f %.3f %.3f %d\n",
-                o.kind, o.start, o.duration, o.x, o.y, o.scale, o.rot, o.opacity, o.amount, o.dir < 0 ? -1 : 1);
+        fprintf(f, "O %d %.4f %.4f %.3f %.3f %.3f %.2f %.3f %.3f %d %d\n",
+                o.kind, o.start, o.duration, o.x, o.y, o.scale, o.rot, o.opacity, o.amount, o.dir < 0 ? -1 : 1, o.lane);
         if (o.kind == 26 || o.kind == 27 || o.kind == 28)
             fprintf(f, "N %.4f %.4f %.4f %.4f\n", o.knob[0], o.knob[1], o.knob[2], o.knob[3]);
         for (int ch = 0; ch < 7; ch++) {
@@ -8632,6 +8758,9 @@ struct EditSnap {
     SubStyle style;
     std::vector<OverlayFx> overlays;
     int aspect = 0;
+    int extraAudio = 0;
+    int extraGs = 0;
+    int extraFx = 0;
 };
 
 static Clip ClipWithoutFx(const Clip& s) {
@@ -8683,6 +8812,9 @@ static Clip ClipWithoutFx(const Clip& s) {
 static EditSnap CaptureEdit() {
     EditSnap e;
     e.aspect = exAspect;
+    e.extraAudio = gExtraAudio;
+    e.extraGs = gExtraGs;
+    e.extraFx = gExtraFx;
     e.style = subStyle;
     e.bus = bus;
     e.subs = subs;
@@ -8704,7 +8836,7 @@ static std::string EditSignature(const EditSnap& e) {
     std::ostringstream o;
     o.setf(std::ios::fixed);
     o.precision(4);
-    o << e.aspect << '\n' << e.media.size() << '\n';
+    o << e.aspect << '\t' << e.extraAudio << '\t' << e.extraGs << '\t' << e.extraFx << '\n' << e.media.size() << '\n';
     for (const auto& m : e.media)
         o << m.type << '\t' << m.duration << '\t' << m.aspect << '\t' << m.path << '\n';
     o << e.clips.size() << '\n';
@@ -8736,7 +8868,7 @@ static std::string EditSignature(const EditSnap& e) {
     o << e.overlays.size() << '\n';
     for (const auto& fx : e.overlays) {
         o << fx.kind << '\t' << fx.start << '\t' << fx.duration << '\t' << fx.x << '\t' << fx.y << '\t'
-          << fx.scale << '\t' << fx.rot << '\t' << fx.opacity << '\t' << fx.amount << '\t' << fx.dir << '\t' << fx.rec;
+          << fx.scale << '\t' << fx.rot << '\t' << fx.opacity << '\t' << fx.amount << '\t' << fx.dir << '\t' << fx.rec << '\t' << fx.lane;
         for (int ch = 0; ch < 7; ch++) {
             o << '\t' << fx.holdOn[ch] << '\t' << fx.hold[ch] << '\t' << fx.anim[ch].size();
             for (const auto& k : fx.anim[ch]) o << '\t' << k.t << '\t' << k.v;
@@ -8803,6 +8935,7 @@ static void ApplyEdit(const EditSnap& e) {
         if (playerUnder) playerUnder->Close();
         if (playerNext) playerNext->Close();
         if (playerGS) playerGS->Close();
+    CloseExtraGsPlayers();
         if (playerLib) playerLib->Close();
         gRam.Clear();
         libPlayId = -1;
@@ -8827,6 +8960,15 @@ static void ApplyEdit(const EditSnap& e) {
     subStyle = e.style;
     gOverlays = e.overlays;
     exAspect = e.aspect;
+    gExtraAudio = e.extraAudio;
+    gExtraGs = e.extraGs;
+    gExtraFx = e.extraFx;
+    if (gExtraAudio < 0) gExtraAudio = 0;
+    if (gExtraAudio > 5) gExtraAudio = 5;
+    if (gExtraGs < 0) gExtraGs = 0;
+    if (gExtraGs > 5) gExtraGs = 5;
+    if (gExtraFx < 0) gExtraFx = 0;
+    if (gExtraFx > 5) gExtraFx = 5;
     if (selectedClip >= (int)clips.size()) selectedClip = -1;
     selection.erase(std::remove_if(selection.begin(), selection.end(), [](int i) { return i < 0 || i >= (int)clips.size(); }), selection.end());
     if (selectedBus >= (int)bus.size()) selectedBus = -1;
@@ -8915,6 +9057,23 @@ static void TrimLine(std::string& s) {
     while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
 }
 
+static void RaiseChannelCounts() {
+    auto up = [](int& n, int need) {
+        if (need < 0) need = 0;
+        if (need > 5) need = 5;
+        if (need > n) n = need;
+    };
+    for (const Clip& c : clips) {
+        if (c.track >= kExtraAudio0 && c.track <= kExtraAudio0 + 4) up(gExtraAudio, c.track - kExtraAudio0 + 1);
+        if (c.track >= kExtraGs0 && c.track <= kExtraGs0 + 4) up(gExtraGs, c.track - kExtraGs0 + 1);
+    }
+    for (OverlayFx& o : gOverlays) {
+        if (o.lane < 0) o.lane = 0;
+        if (o.lane > 5) o.lane = 5;
+        up(gExtraFx, o.lane);
+    }
+}
+
 bool LoadProject(const std::string& path) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -8957,7 +9116,15 @@ bool LoadProject(const std::string& path) {
                 m.name = (slash == std::string::npos) ? p : p.substr(slash + 1);
                 media.push_back(m);
             }
-        } else if (line[0] == 'C') {
+        } else if (strncmp(line, "CH ", 3) == 0) {
+            int a = 0, g = 0, fxn = 0;
+            if (sscanf(line, "CH %d %d %d", &a, &g, &fxn) == 3) {
+                auto lim = [](int v) { if (v < 0) return 0; if (v > 5) return 5; return v; };
+                gExtraAudio = lim(a);
+                gExtraGs = lim(g);
+                gExtraFx = lim(fxn);
+            }
+        } else if (line[0] == 'C' && line[1] == ' ') {
             Clip c;
             int fi = 0, fo = 0, nvol = 0;
             if (sscanf(line, "C %d %f %f %f %f %d %d %d %d",
@@ -9037,14 +9204,20 @@ bool LoadProject(const std::string& path) {
         } else if (line[0] == 'O' && line[1] == ' ') {
             OverlayFx o;
             int dir = 1;
-            int n = sscanf(line, "O %d %f %f %f %f %f %f %f %f %d", &o.kind, &o.start, &o.duration, &o.x, &o.y, &o.scale, &o.rot, &o.opacity, &o.amount, &dir);
-            if ((n == 9 || n == 10) && o.duration > 0.05f) {
+            int lane = 0;
+            int n = sscanf(line, "O %d %f %f %f %f %f %f %f %f %d %d", &o.kind, &o.start, &o.duration, &o.x, &o.y, &o.scale, &o.rot, &o.opacity, &o.amount, &dir, &lane);
+            if ((n == 9 || n == 10 || n == 11) && o.duration > 0.05f) {
                 if (o.kind < 0 || o.kind >= OverlayKindCount()) o.kind = 0;
                 if (o.start < 0) o.start = 0;
                 o.scale = o.scale < 0.15f ? 0.15f : (o.scale > 4.0f ? 4.0f : o.scale);
                 o.opacity = Clamp01(o.opacity);
                 o.amount = Clamp01(o.amount);
-                o.dir = (n == 10 && dir < 0) ? -1 : 1;
+                o.dir = (n >= 10 && dir < 0) ? -1 : 1;
+                if (n == 11) {
+                    if (lane < 0) lane = 0;
+                    if (lane > 5) lane = 5;
+                    o.lane = lane;
+                }
                 gOverlays.push_back(o);
             }
         } else if (line[0] == 'N' && line[1] == ' ' && !gOverlays.empty()) {
@@ -9149,6 +9322,7 @@ bool LoadProject(const std::string& path) {
         (void)m;
 #endif
     }
+    RaiseChannelCounts();
     BakeLoadedGsImages();
     shownLocal = -1000.0f;
     return true;
@@ -9715,6 +9889,21 @@ int main(int argc, char* argv[]) {
                 if (!p.empty()) previewStatus = LoadProject(p) ? "Project loaded" : "Load failed";
             }
             ImGui::Separator();
+            if (ImGui::BeginMenu("Add")) {
+                if (ImGui::MenuItem("Audio Channel", nullptr, false, gExtraAudio < 5)) {
+                    gExtraAudio++;
+                    previewStatus = "Audio channel added";
+                }
+                if (ImGui::MenuItem("Green Screen Channel", nullptr, false, gExtraGs < 5)) {
+                    gExtraGs++;
+                    previewStatus = "Green screen channel added";
+                }
+                if (ImGui::MenuItem("FX Channel", nullptr, false, gExtraFx < 5)) {
+                    gExtraFx++;
+                    previewStatus = "FX channel added";
+                }
+                ImGui::EndMenu();
+            }
             if (ImGui::MenuItem("Export")) requestExport = true;
             ImGui::EndMenu();
         }
@@ -9760,7 +9949,7 @@ int main(int argc, char* argv[]) {
         }
 
         float availY = ImGui::GetContentRegionAvail().y;
-        float tlH = 26.0f + 58.0f + 42.0f + 120.0f + 42.0f + 120.0f * 6.0f + 72.0f;
+        float tlH = 26.0f + 58.0f + 42.0f * (1.0f + (float)gExtraFx) + 120.0f * (1.0f + (float)gExtraGs) + 42.0f + 120.0f * (6.0f + (float)gExtraAudio) + 72.0f;
         if (tlH > availY * 0.50f) tlH = availY * 0.50f;
         float topH = availY - tlH - 4.0f;
         if (topH < 220.0f) topH = 220.0f;
@@ -10196,7 +10385,6 @@ int main(int argc, char* argv[]) {
         ImGui::BeginChild("Timeline", ImVec2(0, tlH), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         const float meterW = 78.0f;
         tlViewW = ImGui::GetWindowWidth() - meterW;
-        const char* trackNames[] = {"V1", "V2", "V3", "A1", "A2", "A3"};
         const float kBodyH = kClipBody;
         const float kWaveH = kClipWave;
         const float kWaveGap = kClipGap;
@@ -10204,7 +10392,7 @@ int main(int argc, char* argv[]) {
         float closedH = kBodyH + 26.0f;
         float openH = kBodyH + kWaveGap + kWaveH + 26.0f;
         tlTrackH = kBodyH + 8.0f;
-        ImVec2 trackPositions[6];
+        ImVec2 trackPositions[17] = {};
         const float rulerH = 26.0f;
         ImVec2 rulerCursor = ImGui::GetCursorPos();
         ImGui::Dummy(ImVec2(1.0f, rulerH));
@@ -10212,6 +10400,16 @@ int main(int argc, char* argv[]) {
         ImGui::BeginChild("tlbody", ImVec2(-meterW, 0), false, ImGuiWindowFlags_HorizontalScrollbar | ImGuiWindowFlags_AlwaysHorizontalScrollbar | ImGuiWindowFlags_AlwaysVerticalScrollbar);
         ImGui::PopStyleVar();
         float bodyScrollX = ImGui::GetScrollX();
+        for (int zi = 0; zi < 17; zi++) {
+            trackLanePos[zi] = ImVec2(0, 0);
+            trackLaneH[zi] = 0;
+        }
+        for (int zi = 0; zi < 6; zi++) {
+            gsLaneYSlot[zi] = -10000.0f;
+            gsHSlot[zi] = 0;
+            fxLaneYSlot[zi] = -10000.0f;
+            fxLaneHSlot[zi] = 0;
+        }
 
         busHover = false;
         ImGui::BeginChild("buslane", ImVec2(timeW + 90.0f, 58.0f), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
@@ -10281,12 +10479,19 @@ int main(int argc, char* argv[]) {
         }
         ImGui::EndChild();
 
+        fxHover = -1;
+        for (int fxLane = 0; fxLane <= gExtraFx; fxLane++) {
+        ImGui::PushID(5000 + fxLane);
         ImGui::BeginChild("fxlane", ImVec2(timeW + 90.0f, laneH), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        ImGui::TextUnformatted("FX");
+        if (fxLane == 0) ImGui::TextUnformatted("FX");
+        else ImGui::Text("FX%d", fxLane + 1);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Effects");
         ImGui::SameLine(46.0f);
         ImVec2 fxStart = ImGui::GetCursorScreenPos();
-        ovOriginX = fxStart.x;
+        fxOriginSlot[fxLane] = fxStart.x;
+        fxLaneYSlot[fxLane] = ImGui::GetWindowPos().y;
+        fxLaneHSlot[fxLane] = ImGui::GetWindowSize().y;
+        if (fxLane == 0) ovOriginX = fxStart.x;
         ImGui::InvisibleButton("fxzone", ImVec2(std::max(8.0f, ImGui::GetContentRegionAvail().x), laneH - 4));
         bool fxZoneClick = ImGui::IsItemClicked(0) && !TimelinePointerBusy();
         if (ImGui::BeginDragDropTarget()) {
@@ -10296,15 +10501,16 @@ int main(int argc, char* argv[]) {
                 float st = localX / pixelsPerSecond;
                 if (st < 0) st = 0;
                 OverlayAdd(kind, SnapTime(-1, st));
+                if (gOverlaySel >= 0 && gOverlaySel < (int)gOverlays.size()) gOverlays[gOverlaySel].lane = fxLane;
                 FocusOverlay(gOverlaySel);
                 fxZoneClick = false;
             }
             ImGui::EndDragDropTarget();
         }
         ImDrawList* fxl = ImGui::GetWindowDrawList();
-        fxHover = -1;
         bool ateFx = false;
         for (int i = 0; i < (int)gOverlays.size(); i++) {
+            if (gOverlays[i].lane != fxLane) continue;
             const OverlayFx& o = gOverlays[i];
             float x = fxStart.x + o.start * pixelsPerSecond;
             float w = std::max(24.0f, o.duration * pixelsPerSecond);
@@ -10344,16 +10550,26 @@ int main(int argc, char* argv[]) {
         }
         if (fxZoneClick && !ateFx) UnselectIfMany();
         ImGui::EndChild();
+        ImGui::PopID();
+        }
 
-        float gsH = LaneHasAudioOpen(kGsTrack) ? openH : closedH;
-        gsChildH = gsH;
+        for (int gsSlot = 0; gsSlot <= gExtraGs; gsSlot++) {
+        ImGui::PushID(6000 + gsSlot);
+        int gsTrack = (gsSlot == 0) ? kGsTrack : (kExtraGs0 + gsSlot - 1);
+        float gsH = LaneHasAudioOpen(gsTrack) ? openH : closedH;
+        if (gsSlot == 0) gsChildH = gsH;
+        gsHSlot[gsSlot] = gsH;
         ImGui::BeginChild("gslane", ImVec2(timeW + 90.0f, gsH), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        ImGui::TextUnformatted("GS");
+        ImGui::TextUnformatted(TrackLabel(gsTrack));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Green screen");
         ImGui::SameLine(46.0f);
         ImVec2 gsStart = ImGui::GetCursorScreenPos();
-        gsOriginX = gsStart.x;
-        gsLaneY = gsStart.y - 4.0f;
+        if (gsSlot == 0) {
+            gsOriginX = gsStart.x;
+            gsLaneY = gsStart.y - 4.0f;
+        }
+        gsOriginSlot[gsSlot] = gsStart.x;
+        gsLaneYSlot[gsSlot] = gsStart.y - 4.0f;
         ImGui::InvisibleButton("gszone", ImVec2(ImGui::GetContentRegionAvail().x, gsH - 4));
         bool gsZoneClick = ImGui::IsItemClicked(0) && !TimelinePointerBusy();
         bool ateGs = false;
@@ -10367,7 +10583,7 @@ int main(int argc, char* argv[]) {
                 Clip c;
                 c.mediaId = mid;
                 c.duration = media[mid].duration;
-                c.track = kGsTrack;
+                c.track = gsTrack;
                 if (media[mid].type == "image") ContainGsImage(c);
                 float localX = ImGui::GetMousePos().x - gsStart.x;
                 AddClipOnTrack(c, localX / pixelsPerSecond);
@@ -10378,7 +10594,7 @@ int main(int argc, char* argv[]) {
         {
             ImDrawList* gdl = ImGui::GetWindowDrawList();
             for (int i = 0; i < (int)clips.size(); i++) {
-                if (clips[i].track != kGsTrack) continue;
+                if (clips[i].track != gsTrack) continue;
                 float x = gsStart.x + clips[i].startTime * pixelsPerSecond;
                 float w = std::max(24.0f, clips[i].duration * pixelsPerSecond);
                 bool open = clips[i].audioOpen;
@@ -10475,6 +10691,8 @@ int main(int argc, char* argv[]) {
             if (!UnselectIfMany()) BeginMarquee(1, ImGui::GetMousePos());
         }
         ImGui::EndChild();
+        ImGui::PopID();
+        }
 
         ImGui::BeginChild("subslane", ImVec2(timeW + 90.0f, laneH), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::TextUnformatted("SUBS");
@@ -10543,12 +10761,17 @@ int main(int argc, char* argv[]) {
         }
         ImGui::EndChild();
 
-        for (int t = 0; t < 6; t++) {
+        int laneList[11];
+        int laneN = 0;
+        for (int base = 0; base < 6; base++) laneList[laneN++] = base;
+        for (int ex = 0; ex < gExtraAudio; ex++) laneList[laneN++] = kExtraAudio0 + ex;
+        for (int li = 0; li < laneN; li++) {
+            int t = laneList[li];
             ImGui::PushID(t);
             float thisH = (t < 3 && LaneHasAudioOpen(t)) ? openH : closedH;
             trackLaneH[t] = thisH;
             ImGui::BeginChild("track", ImVec2(timeW + 90.0f, thisH), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-            ImGui::Text("%s", trackNames[t]);
+            ImGui::TextUnformatted(TrackLabel(t));
             ImGui::SameLine(46.0f);
             ImVec2 trackStart = ImGui::GetCursorScreenPos();
             trackPositions[t] = trackStart;
@@ -10882,14 +11105,17 @@ int main(int argc, char* argv[]) {
 
         if (dragVolClip >= 0 && dragVolClip < (int)clips.size()) {
             int tr = clips[dragVolClip].track;
-            bool gsLane = tr == kGsTrack;
-            bool avLane = tr >= 0 && tr < 6;
-            if (ImGui::IsMouseDown(0) && dragVolPt >= 0 && dragVolPt < (int)clips[dragVolClip].volume.size() && (gsLane || avLane)) {
+            bool gsLane = IsGsTrack(tr);
+            bool audioBox = IsAudioTrack(tr);
+            bool avLane = gsLane || audioBox || IsVideoTrack(tr);
+            if (ImGui::IsMouseDown(0) && dragVolPt >= 0 && dragVolPt < (int)clips[dragVolClip].volume.size() && avLane) {
                 ImVec2 mouse = ImGui::GetMousePos();
-                bool audioBox = tr >= 3 && tr <= 5;
-                float top = audioBox ? trackPositions[tr].y : ((gsLane ? gsLaneY + 4.0f : trackPositions[tr].y) + kBodyH + kWaveGap);
+                int slot = GsSlotOf(tr);
+                float baseY = gsLane ? ((slot >= 0 ? gsLaneYSlot[slot] : gsLaneY) + 4.0f) : trackPositions[tr].y;
+                float top = audioBox ? baseY : (baseY + kBodyH + kWaveGap);
                 float bot = audioBox ? top + kBodyH : top + kWaveH;
-                float x0 = (gsLane ? gsOriginX : trackPositions[tr].x) + clips[dragVolClip].startTime * pixelsPerSecond;
+                float xOrigin = gsLane ? (slot >= 0 ? gsOriginSlot[slot] : gsOriginX) : trackPositions[tr].x;
+                float x0 = xOrigin + clips[dragVolClip].startTime * pixelsPerSecond;
                 float w = std::max(24.0f, clips[dragVolClip].duration * pixelsPerSecond);
                 float n = (mouse.x - x0) / w;
                 float g = (bot - mouse.y) / std::max(1.0f, bot - top);
@@ -10964,9 +11190,10 @@ int main(int argc, char* argv[]) {
             if (ImGui::IsMouseDown(0)) {
                 Clip& c = clips[fadeDragClip];
                 int tr = c.track;
+                int slot = GsSlotOf(tr);
                 float origin = timeOriginX;
-                if (tr == kGsTrack) origin = gsOriginX;
-                else if (tr >= 0 && tr < 6) origin = trackPositions[tr].x;
+                if (slot >= 0) origin = gsOriginSlot[slot];
+                else if ((IsVideoTrack(tr) || IsAudioTrack(tr)) && tr < 17) origin = trackPositions[tr].x;
                 float x0 = origin + c.startTime * pixelsPerSecond;
                 float span = std::max(24.0f, c.duration * pixelsPerSecond);
                 float mx = ImGui::GetMousePos().x;
@@ -10995,7 +11222,8 @@ int main(int argc, char* argv[]) {
             if (ImGui::IsMouseDown(0)) {
                 ImVec2 mouse = ImGui::GetMousePos();
                 int tr = clips[draggingClip].track;
-                float origin = (tr == kGsTrack) ? gsOriginX : trackPositions[tr].x;
+                int slotNow = GsSlotOf(tr);
+                float origin = (slotNow >= 0) ? gsOriginSlot[slotNow] : ((tr >= 0 && tr < 17) ? trackPositions[tr].x : timeOriginX);
                 float newStart = (mouse.x - dragOffsetX - origin) / pixelsPerSecond;
                 newStart = SnapStart(draggingClip, clips[draggingClip].duration, newStart);
                 if (groupClipDrag.empty() && groupSubDrag.empty()) clips[draggingClip].startTime = newStart;
@@ -11004,23 +11232,37 @@ int main(int argc, char* argv[]) {
                 bool isVideo = mid >= 0 && mid < (int)media.size() && (media[mid].type == "video" || media[mid].type == "image");
                 bool isAudio = mid >= 0 && mid < (int)media.size() && media[mid].type == "audio";
                 int prevTrack = clips[draggingClip].track;
-                if (isVideo && mouse.y >= gsLaneY && mouse.y < gsLaneY + gsChildH) {
-                    clips[draggingClip].track = kGsTrack;
-                } else {
-                    for (int t = 0; t < 6; t++) {
-                        float ty = trackPositions[t].y;
-                        if (mouse.y >= ty && mouse.y < ty + trackLaneH[t]) {
-                            if ((t < 3 && isVideo) || (t >= 3 && isAudio))
-                                clips[draggingClip].track = t;
+                int landed = -1;
+                if (isVideo) {
+                    for (int s = 0; s <= gExtraGs; s++) {
+                        if (gsHSlot[s] > 1.0f && mouse.y >= gsLaneYSlot[s] && mouse.y < gsLaneYSlot[s] + gsHSlot[s]) {
+                            landed = (s == 0) ? kGsTrack : (kExtraGs0 + s - 1);
                             break;
                         }
                     }
                 }
+                if (landed < 0) {
+                    int order[11];
+                    int nOrder = 0;
+                    for (int t = 0; t < 6; t++) order[nOrder++] = t;
+                    for (int ex = 0; ex < gExtraAudio; ex++) order[nOrder++] = kExtraAudio0 + ex;
+                    for (int oi = 0; oi < nOrder; oi++) {
+                        int t = order[oi];
+                        float ty = trackPositions[t].y;
+                        if (trackLaneH[t] > 1.0f && mouse.y >= ty && mouse.y < ty + trackLaneH[t]) {
+                            if ((t < 3 && isVideo) || (IsAudioTrack(t) && isAudio)) landed = t;
+                            break;
+                        }
+                    }
+                }
+                if (landed >= 0) clips[draggingClip].track = landed;
                 if (clips[draggingClip].track != prevTrack) {
-                    if (clips[draggingClip].track == kGsTrack) {
+                    bool nowGs = IsGsTrack(clips[draggingClip].track);
+                    bool wasGs = IsGsTrack(prevTrack);
+                    if (nowGs && !wasGs) {
                         if (clips[draggingClip].gsFit != 2 && GsScaleIdentity(clips[draggingClip]))
                             ContainGsImage(clips[draggingClip]);
-                    } else if (prevTrack == kGsTrack) {
+                    } else if (wasGs && !nowGs) {
                         ReleaseGsImageContain(clips[draggingClip]);
                     }
                     FollowLeaderChannel(draggingClip, prevTrack);
@@ -11057,7 +11299,10 @@ int main(int argc, char* argv[]) {
 
         if (trimmingOv >= 0 && trimmingOv < (int)gOverlays.size()) {
             if (ImGui::IsMouseDown(0)) {
-                float mx = (ImGui::GetMousePos().x - ovOriginX) / pixelsPerSecond;
+                int lane = gOverlays[trimmingOv].lane;
+                if (lane < 0 || lane > gExtraFx) lane = 0;
+                float origin = (fxLaneHSlot[lane] > 1.0f) ? fxOriginSlot[lane] : ovOriginX;
+                float mx = (ImGui::GetMousePos().x - origin) / pixelsPerSecond;
                 OverlayFx& o = gOverlays[trimmingOv];
                 if (trimOvSide == 1) {
                     float nd = SnapTime(-1, mx) - o.start;
@@ -11075,7 +11320,18 @@ int main(int argc, char* argv[]) {
         }
         if (draggingOv >= 0 && draggingOv < (int)gOverlays.size() && trimmingOv < 0) {
             if (ImGui::IsMouseDown(0)) {
-                float ns = (ImGui::GetMousePos().x - ovDragOffset - ovOriginX) / pixelsPerSecond;
+                ImVec2 mouse = ImGui::GetMousePos();
+                int lane = gOverlays[draggingOv].lane;
+                if (lane < 0 || lane > gExtraFx) lane = 0;
+                for (int L = 0; L <= gExtraFx; L++) {
+                    if (fxLaneHSlot[L] > 1.0f && mouse.y >= fxLaneYSlot[L] && mouse.y < fxLaneYSlot[L] + fxLaneHSlot[L]) {
+                        lane = L;
+                        break;
+                    }
+                }
+                gOverlays[draggingOv].lane = lane;
+                float origin = (fxLaneHSlot[lane] > 1.0f) ? fxOriginSlot[lane] : ovOriginX;
+                float ns = (mouse.x - ovDragOffset - origin) / pixelsPerSecond;
                 if (ns < 0) ns = 0;
                 gOverlays[draggingOv].start = SnapTime(-1, ns);
             } else draggingOv = -1;
@@ -11534,6 +11790,7 @@ int main(int argc, char* argv[]) {
             if (driveClip >= 0 && playingClip != driveClip) EnsurePlayerForClip(driveClip);
             SyncPreview(driveClip >= 0 ? driveClip : topClip, io.DeltaTime);
             SyncGreen();
+            SyncExtraGreens();
             RoutePreviewClip(currentTime, topClip, previewPlate, driveClip);
             if (fxOther >= 0) {
                 if (playingClip != driveClip) EnsurePlayerForClip(driveClip);
@@ -11554,7 +11811,7 @@ int main(int argc, char* argv[]) {
 #endif
 
         gsPanelHolds = false;
-        if (gsPanelOpen && gsPanelClip >= 0 && gsPanelClip < (int)clips.size() && clips[gsPanelClip].track == kGsTrack) {
+        if (gsPanelOpen && gsPanelClip >= 0 && gsPanelClip < (int)clips.size() && IsGsTrack(clips[gsPanelClip].track)) {
             PlaceAtCursor();
             bool open = true;
             if (ClickOutsidePanels()) open = false;
@@ -11957,15 +12214,16 @@ int main(int argc, char* argv[]) {
         }
         activeGrade = nullptr;
         recordFit = false;
-        if (gsDrawClip >= 0) {
+        auto blitGs = [&](int clip, VideoPlayer* pl) {
+            if (clip < 0 || clip >= (int)clips.size()) return;
             GLuint tex = 0;
             int tw = 0, th = 0;
-            if (playerGS && playerGS->hasFrame && playerGS->texture) {
-                tex = playerGS->texture;
-                tw = playerGS->width;
-                th = playerGS->height;
-            } else if (gsDrawClip < (int)clips.size()) {
-                int mid = clips[gsDrawClip].mediaId;
+            if (pl && pl->hasFrame && pl->texture) {
+                tex = pl->texture;
+                tw = pl->width;
+                th = pl->height;
+            } else {
+                int mid = clips[clip].mediaId;
                 if (mid >= 0 && mid < (int)media.size() && media[mid].thumb) {
                     tex = media[mid].thumb;
                     tw = media[mid].thumbW;
@@ -11975,12 +12233,14 @@ int main(int argc, char* argv[]) {
             if (tex && tw > 0 && th > 0) {
                 ImVec2 a = fitValid ? fitA : view0;
                 ImVec2 b = fitValid ? fitB : view1;
-                const Clip& gc = clips[gsDrawClip];
+                const Clip& gc = clips[clip];
                 float gsCover = gc.gsOpacity * OpacityAt(gc, currentTime - gc.startTime);
                 BlitKeyed(a, b, tex, gc.keySim, gc.keySoft, gc.keySpill, gc.gsX, gc.gsY, gc.gsScale, gsCover, gc.gsAspect, gc.gsRot);
                 if (!fitValid) { fitA = a; fitB = b; fitValid = true; }
             }
-        }
+        };
+        for (int s = gExtraGs - 1; s >= 0; s--) blitGs(gsMoreDraw[s], gsMore[s]);
+        blitGs(gsDrawClip, playerGS);
         for (const auto& tb : thumbBlits)
             BlitVideo(tb.a, tb.b, tb.tex, tb.w, tb.h, tb.c0, tb.c1);
         if (pglUseProgram) pglUseProgram(0);
@@ -12053,6 +12313,7 @@ int main(int argc, char* argv[]) {
     if (playerUnder) { delete playerUnder; playerUnder = nullptr; }
     if (playerNext) { delete playerNext; playerNext = nullptr; }
     if (playerGS) { delete playerGS; playerGS = nullptr; }
+    for (int s = 0; s < 5; s++) { if (gsMore[s]) { delete gsMore[s]; gsMore[s] = nullptr; } }
     if (playerLib) { delete playerLib; playerLib = nullptr; }
     for (auto& a : audioSrcs) CloseAudioSrc(a);
     audioSrcs.clear();
