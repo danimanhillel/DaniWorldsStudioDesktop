@@ -711,7 +711,11 @@ Opacity (`RampAt` — the user asked to flip the previous curve):
   Below 0.999 it blends. The grade shader alpha uniform is `cover` (a graded
   clip used to ignore the fade). Ungraded blit sets `GL_MODULATE` so
   `glColor4f` alpha applies. `BlitToCanvas(idx, place, cover)` scales source
-  alpha. `cover <= 0.001` draws nothing.
+  alpha. `cover <= 0.001` draws nothing. A decoded frame whose pixel format
+  has no alpha (normal video) is opaque: swscale often leaves that byte at 0,
+  and the preview draws with blending off, so export must not treat that 0 as
+  transparent or the movie is black. Letterbox, pillarbox, and PNG still use
+  their real alpha.
 - `FrontLeavesGaps` returns true when the front `OpacityAt` is below 0.98
   and something is underneath, so a faded body shows that clip and not black.
   GS opacity is `gsOpacity * OpacityAt`.

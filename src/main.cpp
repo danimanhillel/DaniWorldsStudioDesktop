@@ -33,6 +33,7 @@ extern "C" {
 #include <libswscale/swscale.h>
 #include <libswresample/swresample.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/pixdesc.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/opt.h>
 #include <libavutil/hwcontext.h>
@@ -2375,6 +2376,7 @@ struct ExpDec {
     double lastPts = -1;
     bool failed = false;
     bool imageDone = false;
+    bool opaque = false;
     std::vector<uint8_t> rgba;
     std::vector<uint8_t> fitted;
     double srcFps = 0;
@@ -2523,6 +2525,12 @@ void ExportSession::CloseAll() {
 void ExportSession::Fail(const char* msg) {
     status = msg ? msg : "Export failed";
     previewStatus = status;
+    if (headerWritten && fmt) {
+        if (vctx && vst) { avcodec_send_frame(vctx, nullptr); WriteEncoded(vctx, vst); }
+        if (actx && ast) { avcodec_send_frame(actx, nullptr); WriteEncoded(actx, ast); }
+        av_write_trailer(fmt);
+        headerWritten = false;
+    }
     CloseAll();
 }
 
@@ -2630,6 +2638,13 @@ bool ExportSession::ReadOne(ExpDec& d) {
         uint8_t* dstData[1] = { d.rgba.data() };
         int dstLines[1] = { d.rw * 4 };
         sws_scale(d.sws, src->data, src->linesize, 0, d.rh, dstData, dstLines);
+        const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(srcFmt);
+        d.opaque = !(desc && (desc->flags & AV_PIX_FMT_FLAG_ALPHA));
+        if (d.opaque) {
+            size_t n = (size_t)d.rw * (size_t)d.rh;
+            uint8_t* p = d.rgba.data();
+            for (size_t i = 0; i < n; i++) p[i * 4 + 3] = 255;
+        }
         if (d.frame->best_effort_timestamp != AV_NOPTS_VALUE)
             d.lastPts = d.frame->best_effort_timestamp * av_q2d(d.fmt->streams[d.stream]->time_base);
         else {
@@ -2821,7 +2836,7 @@ void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover) {
             for (int x = 0; x < fw; x++) {
                 const uint8_t* s = src + (size_t)x * 4;
                 uint8_t* dst = canvas.data() + dstOff + (size_t)x * 4;
-                unsigned a = s[3];
+                unsigned a = d.opaque ? 255u : s[3];
                 if (cover < 0.999f) a = (unsigned)((float)a * cover + 0.5f);
                 if (a > 255) a = 255;
                 if (a >= 250 && cover >= 0.999f) {
@@ -2861,7 +2876,7 @@ void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover) {
             if (sx < 0 || sy < 0 || sx >= fw || sy >= fh) continue;
             const uint8_t* s = src + ((size_t)sy * fw + sx) * 4;
             uint8_t* dst = canvas.data() + ((size_t)y * w + x) * 4;
-            unsigned a = s[3];
+            unsigned a = d.opaque ? 255u : s[3];
             if (cover < 0.999f) a = (unsigned)((float)a * cover + 0.5f);
             if (a > 255) a = 255;
             if (a >= 250 && cover >= 0.999f) {
@@ -3068,11 +3083,9 @@ bool ExportSession::Begin(const std::string& outPath, int width, int height, int
     vframe->format = vctx->pix_fmt;
     vframe->width = w;
     vframe->height = h;
-    if (av_frame_get_buffer(vframe, 32) < 0) {
-        status = "Out of memory"; previewStatus = status; CloseAll(); return false;
-    }
+    if (av_frame_get_buffer(vframe, 32) < 0) { Fail("Out of memory"); return false; }
     toYuv = sws_getContext(w, h, AV_PIX_FMT_RGBA, w, h, vctx->pix_fmt, SWS_BILINEAR, nullptr, nullptr, nullptr);
-    if (!toYuv) { status = "Scaler failed"; previewStatus = status; CloseAll(); return false; }
+    if (!toYuv) { Fail("Scaler failed"); return false; }
     canvas.assign((size_t)w * (size_t)h * 4, 0);
     pkt = av_packet_alloc();
     active = true;
@@ -4741,7 +4754,12 @@ void ExportSession::Step() {
     int srcLines[1] = { w * 4 };
     sws_scale(toYuv, srcData, srcLines, 0, h, vframe->data, vframe->linesize);
     vframe->pts = frameIndex;
-    if (avcodec_send_frame(vctx, vframe) < 0) { Fail("Video encode failed"); return; }
+    int send = avcodec_send_frame(vctx, vframe);
+    if (send == AVERROR(EAGAIN)) {
+        if (!WriteEncoded(vctx, vst)) { Fail("Video write failed"); return; }
+        send = avcodec_send_frame(vctx, vframe);
+    }
+    if (send < 0) { Fail("Video encode failed"); return; }
     if (!WriteEncoded(vctx, vst)) { Fail("Video write failed"); return; }
     if (actx && swr) {
         int64_t want = av_rescale((int64_t)frameIndex + 1, 48000, fps);
@@ -4822,6 +4840,8 @@ bool ExportSession::ReadRifeFrame(std::vector<uint8_t>& dst) {
         uint8_t* data[1] = { dst.data() };
         int lines[1] = { w * 4 };
         sws_scale(rifeSws, rifeFrame->data, rifeFrame->linesize, 0, rifeFrame->height, data, lines);
+        size_t n = (size_t)w * (size_t)h;
+        for (size_t i = 0; i < n; i++) dst[i * 4 + 3] = 255;
         return true;
     }
     return false;
@@ -4969,7 +4989,12 @@ void ExportSession::StepRife() {
     int lines[1] = { w * 4 };
     sws_scale(toYuv, data, lines, 0, h, vframe->data, vframe->linesize);
     vframe->pts = frameIndex;
-    if (avcodec_send_frame(vctx, vframe) < 0) { Fail("Video encode failed"); return; }
+    int send = avcodec_send_frame(vctx, vframe);
+    if (send == AVERROR(EAGAIN)) {
+        if (!WriteEncoded(vctx, vst)) { Fail("Video write failed"); return; }
+        send = avcodec_send_frame(vctx, vframe);
+    }
+    if (send < 0) { Fail("Video encode failed"); return; }
     if (!WriteEncoded(vctx, vst)) { Fail("Video write failed"); return; }
     if (haveNext) {
         rifeSlot++;

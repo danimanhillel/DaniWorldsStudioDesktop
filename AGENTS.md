@@ -90,7 +90,9 @@ ripple insert, or panels-above-timeline.
   24, 30, 50 and 60 stay on `exFpsIdx` 0–3. 4 is 120, 5 is 240. Do not
   renumber them. Every RIFE frame is an ensemble average of both directions.
   Export can also write audio only (`exOutKind` 1): MP3 of the timeline mix,
-  48 kHz stereo. Video radios stay unchanged.
+  48 kHz stereo. Video radios stay unchanged. A video frame with no alpha
+  channel is opaque on export; do not treat a 0 alpha byte from swscale as
+  transparent or the file is black while the preview still shows the picture.
 - The timeline ruler stays pinned while the channels scroll vertically.
   Horizontal scroll stays shared (`tlbody` scroll, ruler follows). BUS uses
   the same `SameLine(46)` time origin as FX, GS, SUBS, and V/A. Do not add
