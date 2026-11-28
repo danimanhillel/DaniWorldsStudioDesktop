@@ -91,8 +91,11 @@ ripple insert, or panels-above-timeline.
   renumber them. Every RIFE frame is an ensemble average of both directions.
   Export can also write audio only (`exOutKind` 1): MP3 of the timeline mix,
   48 kHz stereo. Video radios stay unchanged. A video frame with no alpha
-  channel is opaque on export; do not treat a 0 alpha byte from swscale as
-  transparent or the file is black while the preview still shows the picture.
+  channel is opaque, in preview and on export. Do not treat a 0 alpha byte
+  from swscale as transparent: the green-screen shader multiplies by that
+  byte, so the GS layer vanishes and the preview is black, and the export
+  file is black while the unkeyed picture still showed. Letterbox, pillarbox,
+  and PNG keep their real alpha. Green-screen tracks are not RAM-cached.
 - The timeline ruler stays pinned while the channels scroll vertically.
   Horizontal scroll stays shared (`tlbody` scroll, ruler follows). BUS uses
   the same `SameLine(46)` time origin as FX, GS, SUBS, and V/A. Do not add

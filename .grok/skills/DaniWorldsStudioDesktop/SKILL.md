@@ -299,7 +299,7 @@ the `K` line. Old projects omit it.
   outside `a - 0.15` .. `b + 1.0`, so the playhead does not catch the edge.
 - Hard cap stays **1GB** (`1024ull << 20`) plus `RoomFor`: leave at least 2GB
   physical RAM free (or 1/5 of RAM, whichever is larger). Do not raise the cap.
-- Solids are not cached. Audio tracks are not cached.
+- Solids are not cached. Audio tracks are not cached. Green-screen tracks are not cached: `playerGS` / `gsMore` decode them. A background decoder on a GS clip turned the whole preview black.
 - Once the on-screen clip has about 1.5s cached ahead, the next clip is cached
   before it. A clip that reaches the end of its audio does not seek again.
 - The clip that is actually on screen is cached before the one underneath it.
@@ -712,10 +712,13 @@ Opacity (`RampAt` — the user asked to flip the previous curve):
   clip used to ignore the fade). Ungraded blit sets `GL_MODULATE` so
   `glColor4f` alpha applies. `BlitToCanvas(idx, place, cover)` scales source
   alpha. `cover <= 0.001` draws nothing. A decoded frame whose pixel format
-  has no alpha (normal video) is opaque: swscale often leaves that byte at 0,
-  and the preview draws with blending off, so export must not treat that 0 as
-  transparent or the movie is black. Letterbox, pillarbox, and PNG still use
-  their real alpha.
+  has no alpha (normal video, including a green-screen clip) is opaque:
+  swscale often leaves that byte at 0. Preview must fill it to 255 in
+  `GrabFrame`, the RAM cache, and thumbnails. The key shader multiplies by
+  `c.a`, so a 0 byte makes the GS layer vanish and the preview is black.
+  Export must not treat that 0 as transparent either, or the movie is black
+  while blending is off on the main picture. Letterbox, pillarbox, and PNG
+  still use their real alpha. Do not force those opaque.
 - `FrontLeavesGaps` returns true when the front `OpacityAt` is below 0.98
   and something is underneath, so a faded body shows that clip and not black.
   GS opacity is `gsOpacity * OpacityAt`.

@@ -497,6 +497,16 @@ bool SolidHasAlpha(const std::string& path);
 void EnsureSolidThumbs();
 static GLuint gSolidTex[4] = {0, 0, 0, 0};
 
+static void OpaqueIfNoAlpha(uint8_t* rgba, int w, int h, int stride, AVPixelFormat srcFmt) {
+    if (!rgba || w < 1 || h < 1 || stride < 4) return;
+    const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(srcFmt);
+    if (desc && (desc->flags & AV_PIX_FMT_FLAG_ALPHA)) return;
+    for (int y = 0; y < h; y++) {
+        uint8_t* row = rgba + (size_t)y * (size_t)stride;
+        for (int x = 0; x < w; x++) row[x * 4 + 3] = 255;
+    }
+}
+
 class VideoPlayer {
 public:
     AVFormatContext* fmtCtx = nullptr;
@@ -648,6 +658,7 @@ public:
                         if (!src) { av_packet_free(&packet); return false; }
                         if (!EnsureTextureFrom(src)) { av_packet_free(&packet); return false; }
                         sws_scale(swsCtx, src->data, src->linesize, 0, srcH, rgbFrame->data, rgbFrame->linesize);
+                        OpaqueIfNoAlpha(rgbFrame->data[0], width, height, rgbFrame->linesize[0], (AVPixelFormat)src->format);
                         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
                         glBindTexture(GL_TEXTURE_2D, texture);
                         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgbFrame->data[0]);
@@ -667,6 +678,7 @@ public:
             AVFrame* src = DownloadFrame(hw, frame);
             if (src && EnsureTextureFrom(src)) {
                 sws_scale(swsCtx, src->data, src->linesize, 0, srcH, rgbFrame->data, rgbFrame->linesize);
+                OpaqueIfNoAlpha(rgbFrame->data[0], width, height, rgbFrame->linesize[0], (AVPixelFormat)src->format);
                 glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
                 glBindTexture(GL_TEXTURE_2D, texture);
                 glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgbFrame->data[0]);
@@ -888,6 +900,7 @@ struct PreviewRam {
                 uint8_t* dstData[1] = { rgba.data() };
                 int dstLines[1] = { dw * 4 };
                 sws_scale(dec.sws, src->data, src->linesize, 0, src->height, dstData, dstLines);
+                OpaqueIfNoAlpha(rgba.data(), dw, dh, dw * 4, (AVPixelFormat)src->format);
                 float pts = 0;
                 if (!task.image && dec.frame->best_effort_timestamp != AV_NOPTS_VALUE)
                     pts = (float)(dec.frame->best_effort_timestamp * av_q2d(dec.fmt->streams[stream]->time_base));
@@ -1086,7 +1099,7 @@ struct PreviewRam {
         }
         for (int i = 0; i < (int)clips.size(); i++) {
             const Clip& c = clips[i];
-            if (c.track >= 3 && !IsGsTrack(c.track)) continue;
+            if (c.track >= 3) continue;
             if (c.mediaId < 0 || c.mediaId >= (int)media.size()) continue;
             if (media[c.mediaId].type == "audio") continue;
             if (IsSolidPath(media[c.mediaId].path)) continue;
@@ -1355,6 +1368,7 @@ void MakeThumbnail(MediaItem& m) {
                                          tw, th, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
         if (sws && buf) {
             sws_scale(sws, fr->data, fr->linesize, 0, fr->height, rgb->data, rgb->linesize);
+            OpaqueIfNoAlpha(rgb->data[0], tw, th, rgb->linesize[0], (AVPixelFormat)fr->format);
             GLuint tex = 0;
             glGenTextures(1, &tex);
             glBindTexture(GL_TEXTURE_2D, tex);
