@@ -4817,6 +4817,7 @@ struct TitleRecipe {
     float er, eg, eb;
     float edgeAmt, shade;
     int rule, frame, ghost;
+    int motif;
 };
 
 static const TitleRecipe kTitleMore[] = {
@@ -4850,6 +4851,36 @@ static const TitleRecipe kTitleMore[] = {
     {"Glitch", "ERROR", "", 0.50f, 0.46f, 2.6f, 0.084f, 0.026f, 0.04f, 0, 0, 0, 3, 0, 1.00f, 1.00f, 1.00f, 1.00f, 0.20f, 0.85f, 0.000f, 0.20f, 0, 0, 1},
     {"Future", "2084", "", 0.50f, 0.46f, 4.0f, 0.062f, 0.024f, 0.28f, 0, 0, 0, 1, 0, 0.90f, 0.95f, 1.00f, 0.40f, 0.70f, 1.00f, 0.000f, 0.22f, 0, 0, 0},
     {"Eclipse", "VOID", "", 0.50f, 0.46f, 4.0f, 0.100f, 0.028f, 0.10f, 0, 0, 0, 3, 0, 0.96f, 0.96f, 0.98f, 0.05f, 0.05f, 0.08f, 0.018f, 0.55f, 0, 0, 0},
+    {"Sonnet", "Sonnet", "xiv", 0.50f, 0.40f, 5.0f, 0.050f, 0.026f, 0.06f, 0, 0, 0, 0, 1, 0.94f, 0.88f, 0.74f, 0.45f, 0.32f, 0.16f, 0.000f, 0.34f, 0, 0, 0, 2},
+    {"Margin", "Margin", "", 0.18f, 0.38f, 4.5f, 0.042f, 0.022f, 0.10f, 1, 0, 0, 0, 0, 0.90f, 0.86f, 0.76f, 0.35f, 0.28f, 0.16f, 0.000f, 0.22f, 0, 0, 0, 12},
+    {"Quarto", "QUARTO", "1611", 0.50f, 0.46f, 4.5f, 0.046f, 0.022f, 0.24f, 0, 0, 0, 3, 0, 0.93f, 0.76f, 0.38f, 0.40f, 0.26f, 0.10f, 0.000f, 0.26f, 0, 0, 0, 3},
+    {"Preface", "Preface", "to the reader", 0.50f, 0.48f, 5.5f, 0.056f, 0.028f, 0.02f, 0, 0, 1, 2, 1, 0.96f, 0.90f, 0.78f, 0.30f, 0.22f, 0.12f, 0.000f, 0.40f, 0, 0, 0, 2},
+    {"Ode", "Ode", "", 0.50f, 0.44f, 5.0f, 0.086f, 0.028f, 0.00f, 0, 0, 0, 2, 0, 0.98f, 0.84f, 0.46f, 0.45f, 0.28f, 0.10f, 0.000f, 0.46f, 0, 0, 0, 2},
+    {"Index", "Index", "A to Z", 0.16f, 0.82f, 4.0f, 0.036f, 0.020f, 0.12f, 1, 0, 0, 0, 0, 0.86f, 0.82f, 0.72f, 0.28f, 0.22f, 0.12f, 0.000f, 0.18f, 0, 0, 0, 12},
+    {"Zap", "ZAP", "", 0.50f, 0.46f, 2.2f, 0.130f, 0.028f, 0.00f, 0, 0, 0, 3, 0, 1.00f, 0.90f, 0.10f, 0.08f, 0.04f, 0.00f, 0.048f, 0.22f, 0, 0, 0, 15},
+    {"Bounce", "HEY", "", 0.50f, 0.52f, 2.6f, 0.090f, 0.028f, 0.00f, 0, 0, 0, 3, 0, 1.00f, 1.00f, 1.00f, 1.00f, 0.35f, 0.62f, 0.000f, 0.15f, 0, 0, 0, 5},
+    {"Doodle", "yay", "", 0.50f, 0.48f, 3.0f, 0.078f, 0.028f, 0.00f, 0, 0, 0, 2, 0, 1.00f, 0.45f, 0.38f, 1.00f, 0.75f, 0.40f, 0.000f, 0.30f, 0, 0, 0, 4},
+    {"Splash", "SPLASH", "", 0.50f, 0.46f, 2.4f, 0.100f, 0.028f, 0.02f, 0, 0, 0, 3, 0, 0.25f, 0.85f, 1.00f, 1.00f, 0.45f, 0.10f, 0.036f, 0.20f, 0, 0, 1, 4},
+    {"Popart", "POP", "", 0.50f, 0.46f, 2.3f, 0.120f, 0.028f, 0.00f, 0, 0, 0, 3, 0, 1.00f, 0.15f, 0.55f, 0.15f, 0.90f, 1.00f, 0.000f, 0.18f, 0, 0, 1, 15},
+    {"Fairy", "Once", "upon", 0.50f, 0.46f, 4.0f, 0.064f, 0.032f, 0.00f, 0, 0, 1, 2, 1, 1.00f, 0.82f, 0.45f, 0.55f, 0.30f, 0.10f, 0.000f, 0.42f, 0, 0, 0, 2},
+    {"Warp", "WARP", "", 0.50f, 0.44f, 3.2f, 0.072f, 0.024f, 0.26f, 0, 0, 0, 1, 0, 0.45f, 0.95f, 1.00f, 0.15f, 0.45f, 0.80f, 0.000f, 0.35f, 0, 0, 0, 11},
+    {"Cipher", "CIPHER", "09", 0.50f, 0.50f, 3.6f, 0.046f, 0.022f, 0.14f, 0, 0, 0, 1, 0, 0.35f, 1.00f, 0.62f, 0.08f, 0.35f, 0.18f, 0.000f, 0.20f, 0, 0, 0, 1},
+    {"Laser", "LOCK", "", 0.50f, 0.46f, 2.6f, 0.080f, 0.024f, 0.08f, 0, 0, 0, 3, 0, 1.00f, 0.22f, 0.18f, 0.25f, 0.02f, 0.02f, 0.012f, 0.30f, 0, 0, 0, 6},
+    {"Probe", "PROBE", "7", 0.50f, 0.46f, 3.5f, 0.048f, 0.022f, 0.18f, 0, 0, 0, 1, 0, 0.78f, 0.90f, 1.00f, 0.35f, 0.55f, 0.85f, 0.000f, 0.28f, 0, 0, 0, 14},
+    {"Nexus", "NEXUS", "", 0.50f, 0.48f, 3.5f, 0.058f, 0.022f, 0.12f, 0, 0, 0, 1, 0, 0.88f, 0.94f, 1.00f, 0.20f, 0.35f, 0.70f, 0.000f, 0.18f, 0, 0, 0, 10},
+    {"Pulse", "PULSE", "", 0.50f, 0.46f, 3.0f, 0.062f, 0.022f, 0.20f, 0, 0, 0, 1, 0, 0.55f, 1.00f, 0.90f, 0.10f, 0.55f, 0.50f, 0.000f, 0.25f, 0, 0, 1, 9},
+    {"Dispatch", "UNIT", "12", 0.50f, 0.82f, 4.0f, 0.044f, 0.022f, 0.08f, 0, 0, 0, 1, 0, 1.00f, 1.00f, 1.00f, 0.90f, 0.25f, 0.15f, 0.000f, 0.16f, 0, 0, 0, 7},
+    {"Raid", "RAID", "", 0.50f, 0.46f, 2.2f, 0.120f, 0.026f, 0.02f, 0, 0, 0, 3, 0, 1.00f, 1.00f, 1.00f, 0.00f, 0.00f, 0.00f, 0.028f, 0.70f, 0, 0, 0, 8},
+    {"Dossier", "FILE", "04", 0.18f, 0.78f, 4.5f, 0.040f, 0.022f, 0.06f, 1, 0, 0, 1, 0, 0.90f, 0.88f, 0.78f, 0.55f, 0.42f, 0.18f, 0.000f, 0.24f, 1, 0, 0, 7},
+    {"Bulletin", "LIVE", "Desk", 0.50f, 0.84f, 3.5f, 0.042f, 0.022f, 0.04f, 0, 1, 0, 1, 0, 1.00f, 1.00f, 1.00f, 0.85f, 0.12f, 0.10f, 0.000f, 0.10f, 0, 0, 0, 13},
+    {"Combat", "GO", "", 0.50f, 0.46f, 2.0f, 0.115f, 0.026f, 0.00f, 0, 0, 0, 3, 0, 1.00f, 0.28f, 0.16f, 0.15f, 0.02f, 0.02f, 0.020f, 0.45f, 0, 0, 0, 6},
+    {"Archive", "ARCHIVE", "1962", 0.50f, 0.72f, 4.5f, 0.044f, 0.022f, 0.12f, 0, 0, 0, 0, 0, 0.86f, 0.74f, 0.52f, 0.35f, 0.24f, 0.12f, 0.000f, 0.32f, 0, 0, 0, 12},
+    {"Prism", "PRISM", "", 0.50f, 0.44f, 3.4f, 0.088f, 0.024f, 0.10f, 0, 0, 0, 3, 0, 1.00f, 1.00f, 1.00f, 1.00f, 0.20f, 0.85f, 0.000f, 0.30f, 0, 0, 1, 11},
+    {"Alloy", "ALLOY", "", 0.50f, 0.46f, 3.5f, 0.072f, 0.024f, 0.14f, 0, 0, 0, 3, 0, 0.90f, 0.90f, 0.86f, 0.45f, 0.48f, 0.52f, 0.016f, 0.40f, 0, 2, 0, 14},
+    {"Signal", "SIGNAL", "OK", 0.50f, 0.50f, 3.2f, 0.048f, 0.022f, 0.16f, 0, 0, 0, 1, 0, 0.40f, 1.00f, 0.70f, 0.10f, 0.40f, 0.25f, 0.000f, 0.22f, 0, 0, 0, 9},
+    {"Nova", "NOVA", "", 0.50f, 0.44f, 3.4f, 0.100f, 0.024f, 0.06f, 0, 0, 0, 3, 0, 1.00f, 0.92f, 0.72f, 1.00f, 0.55f, 0.15f, 0.010f, 0.55f, 0, 0, 0, 11},
+    {"Circuit", "NODE", "X", 0.50f, 0.48f, 3.4f, 0.050f, 0.022f, 0.18f, 0, 0, 0, 1, 0, 0.55f, 1.00f, 0.78f, 0.15f, 0.55f, 0.40f, 0.000f, 0.24f, 0, 1, 0, 1},
+    {"Aurora", "AURORA", "", 0.50f, 0.46f, 4.0f, 0.070f, 0.024f, 0.22f, 0, 0, 0, 1, 0, 0.75f, 0.95f, 1.00f, 0.65f, 0.35f, 1.00f, 0.000f, 0.62f, 0, 0, 0, 5},
 };
 
 static const int kTitleKinds = 8 + (int)(sizeof(kTitleMore) / sizeof(kTitleMore[0]));
@@ -4944,6 +4975,7 @@ struct TitlePlace {
     int rule = 0;
     int frame = 0;
     int ghost = 0;
+    int motif = 0;
 };
 
 static TitlePlace TitlePlaceOf(int kind, float frameH) {
@@ -4962,6 +4994,7 @@ static TitlePlace TitlePlaceOf(int kind, float frameH) {
         p.rule = r.rule;
         p.frame = r.frame;
         p.ghost = r.ghost;
+        p.motif = r.motif;
     }
     switch (kind) {
     case 1: p.size = frameH * 0.062f; p.track = 0.045f; break;
@@ -5178,13 +5211,16 @@ static void TitlePaintCpu(uint8_t* canvas, int cw, int ch, int face, float size,
 }
 
 static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, float x1, float y1,
-                          float weight, int rule, int frame, const float col[3]) {
-    if (!canvas || (!rule && !frame) || !col) return;
-    unsigned char r = UnitByte(col[0]);
-    unsigned char g = UnitByte(col[1]);
-    unsigned char b = UnitByte(col[2]);
+                          float weight, int rule, int frame, int motif, const float col[3], const float edgeCol[3]) {
+    if (!canvas || (!rule && !frame && !motif) || !col) return;
+    unsigned char fr = UnitByte(col[0]);
+    unsigned char fg = UnitByte(col[1]);
+    unsigned char fb = UnitByte(col[2]);
+    unsigned char er = UnitByte(edgeCol ? edgeCol[0] : col[0]);
+    unsigned char eg = UnitByte(edgeCol ? edgeCol[1] : col[1]);
+    unsigned char eb = UnitByte(edgeCol ? edgeCol[2] : col[2]);
     float t = weight < 1.0f ? 1.0f : weight;
-    auto solid = [&](float ax, float ay, float bx, float by) {
+    auto solid = [&](float ax, float ay, float bx, float by, unsigned char r, unsigned char gv, unsigned char b, float a) {
         int ix0 = (int)std::floor(ax < bx ? ax : bx);
         int iy0 = (int)std::floor(ay < by ? ay : by);
         int ix1 = (int)std::ceil(ax > bx ? ax : bx);
@@ -5195,33 +5231,134 @@ static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, f
             if (yy < 0 || yy >= ch) continue;
             for (int xx = ix0; xx < ix1; xx++) {
                 if (xx < 0 || xx >= cw) continue;
-                BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, g, b, 0.92f);
+                BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, gv, b, a);
             }
         }
     };
-    if (rule == 1 || rule == 3) solid(x0, y1, x1, y1 + t);
-    if (rule == 2 || rule == 3) solid(x0, y0 - t, x1, y0);
+    auto diamond = [&](float cx, float cy, float s, unsigned char r, unsigned char gv, unsigned char b, float a) {
+        if (s < 0.5f) return;
+        int ix0 = (int)std::floor(cx - s);
+        int iy0 = (int)std::floor(cy - s);
+        int ix1 = (int)std::ceil(cx + s);
+        int iy1 = (int)std::ceil(cy + s);
+        for (int yy = iy0; yy <= iy1; yy++) {
+            if (yy < 0 || yy >= ch) continue;
+            for (int xx = ix0; xx <= ix1; xx++) {
+                if (xx < 0 || xx >= cw) continue;
+                float dx = std::fabs((float)xx + 0.5f - cx) / s;
+                float dy = std::fabs((float)yy + 0.5f - cy) / s;
+                if (dx + dy <= 1.0f)
+                    BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, gv, b, a);
+            }
+        }
+    };
+    float cx = (x0 + x1) * 0.5f;
+    float mid = (y0 + y1) * 0.5f;
+    if (motif == 5 || motif == 10) {
+        float pad = motif == 5 ? t * 1.4f : 0.0f;
+        solid(x0 - pad, y0 - pad * 0.35f, x1 + pad, y1 + pad * 0.35f, er, eg, eb, motif == 5 ? 0.55f : 0.38f);
+        if (motif == 10) {
+            solid(x0, y0, x1, y0 + t, fr, fg, fb, 0.95f);
+            solid(x0, y1 - t, x1, y1, fr, fg, fb, 0.95f);
+            solid(x0, y0, x0 + t, y1, fr, fg, fb, 0.95f);
+            solid(x1 - t, y0, x1, y1, fr, fg, fb, 0.95f);
+        }
+    }
+    if (rule == 1 || rule == 3) solid(x0, y1, x1, y1 + t, fr, fg, fb, 0.92f);
+    if (rule == 2 || rule == 3) solid(x0, y0 - t, x1, y0, fr, fg, fb, 0.92f);
     float arm = (x1 - x0) * 0.18f;
     if (arm < t * 3.0f) arm = t * 3.0f;
     if (frame == 1) {
-        solid(x0, y0, x0 + arm, y0 + t);
-        solid(x0, y0, x0 + t, y0 + arm);
-        solid(x1 - arm, y0, x1, y0 + t);
-        solid(x1 - t, y0, x1, y0 + arm);
-        solid(x0, y1 - t, x0 + arm, y1);
-        solid(x0, y1 - arm, x0 + t, y1);
-        solid(x1 - arm, y1 - t, x1, y1);
-        solid(x1 - t, y1 - arm, x1, y1);
+        solid(x0, y0, x0 + arm, y0 + t, fr, fg, fb, 0.92f);
+        solid(x0, y0, x0 + t, y0 + arm, fr, fg, fb, 0.92f);
+        solid(x1 - arm, y0, x1, y0 + t, fr, fg, fb, 0.92f);
+        solid(x1 - t, y0, x1, y0 + arm, fr, fg, fb, 0.92f);
+        solid(x0, y1 - t, x0 + arm, y1, fr, fg, fb, 0.92f);
+        solid(x0, y1 - arm, x0 + t, y1, fr, fg, fb, 0.92f);
+        solid(x1 - arm, y1 - t, x1, y1, fr, fg, fb, 0.92f);
+        solid(x1 - t, y1 - arm, x1, y1, fr, fg, fb, 0.92f);
     } else if (frame == 2) {
-        solid(x0, y0, x1, y0 + t);
-        solid(x0, y1 - t, x1, y1);
-        solid(x0, y0, x0 + t, y1);
-        solid(x1 - t, y0, x1, y1);
+        solid(x0, y0, x1, y0 + t, fr, fg, fb, 0.92f);
+        solid(x0, y1 - t, x1, y1, fr, fg, fb, 0.92f);
+        solid(x0, y0, x0 + t, y1, fr, fg, fb, 0.92f);
+        solid(x1 - t, y0, x1, y1, fr, fg, fb, 0.92f);
     } else if (frame == 3) {
-        float mid = (y0 + y1) * 0.5f;
         float h = (y1 - y0) * 0.35f;
-        solid(x0, mid - h, x0 + t, mid + h);
-        solid(x1 - t, mid - h, x1, mid + h);
+        solid(x0, mid - h, x0 + t, mid + h, fr, fg, fb, 0.92f);
+        solid(x1 - t, mid - h, x1, mid + h, fr, fg, fb, 0.92f);
+    }
+    if (motif == 1) {
+        float cap = t * 4.0f;
+        solid(x0 - t * 2.0f, y0, x0 - t, y1, fr, fg, fb, 0.95f);
+        solid(x0 - t * 2.0f, y0, x0 + cap, y0 + t, fr, fg, fb, 0.95f);
+        solid(x0 - t * 2.0f, y1 - t, x0 + cap, y1, fr, fg, fb, 0.95f);
+        solid(x1 + t, y0, x1 + t * 2.0f, y1, fr, fg, fb, 0.95f);
+        solid(x1 - cap, y0, x1 + t * 2.0f, y0 + t, fr, fg, fb, 0.95f);
+        solid(x1 - cap, y1 - t, x1 + t * 2.0f, y1, fr, fg, fb, 0.95f);
+    } else if (motif == 2) {
+        diamond(cx, y1 + t * 3.6f, t * 2.6f, fr, fg, fb, 0.95f);
+    } else if (motif == 3) {
+        float inset = (x1 - x0) * 0.08f;
+        solid(x0, y1 + t * 0.5f, x1, y1 + t * 1.15f, fr, fg, fb, 0.95f);
+        solid(x0 + inset, y1 + t * 2.1f, x1 - inset, y1 + t * 2.7f, fr, fg, fb, 0.95f);
+    } else if (motif == 4) {
+        for (int i = 1; i <= 3; i++) {
+            float o = t * (2.2f + (float)i * 3.1f);
+            float s = t * 0.9f;
+            solid(x0 - o - s, mid - s, x0 - o + s, mid + s, fr, fg, fb, 0.95f);
+            solid(x1 + o - s, mid - s, x1 + o + s, mid + s, fr, fg, fb, 0.95f);
+        }
+    } else if (motif == 6) {
+        for (int i = 0; i < 5; i++) {
+            float ox = x0 - t * 7.0f + (float)i * t * 0.9f;
+            float oy = y1 - t * 1.2f - (float)i * t * 0.85f;
+            solid(ox, oy, ox + t * 1.15f, oy + t * 2.6f, fr, fg, fb, 0.92f);
+        }
+    } else if (motif == 7) {
+        solid(x0 - t * 0.2f, y0, x0 + t * 2.4f, y1, er, eg, eb, 0.95f);
+    } else if (motif == 8) {
+        auto chev = [&](float ox) {
+            solid(ox, mid - t * 3.2f, ox + t, mid, fr, fg, fb, 0.95f);
+            solid(ox + t * 0.8f, mid - t * 0.5f, ox + t * 1.8f, mid + t * 3.2f, fr, fg, fb, 0.95f);
+        };
+        chev(x0 - t * 7.0f);
+        chev(x0 - t * 3.6f);
+    } else if (motif == 9) {
+        float dash = t * 3.0f;
+        float step = dash + t * 1.8f;
+        if (step < 1.0f) step = 1.0f;
+        for (float x = x0; x < x1; x += step) {
+            float x2 = x + dash < x1 ? x + dash : x1;
+            solid(x, y1, x2, y1 + t, fr, fg, fb, 0.95f);
+        }
+    } else if (motif == 11) {
+        for (int i = -3; i <= 3; i++) {
+            if (i == 0) continue;
+            float ox = cx + (float)i * t * 3.6f;
+            float h = (i % 2 == 0) ? t * 5.0f : t * 3.0f;
+            solid(ox - t * 0.4f, y0 - h, ox + t * 0.4f, y0 - t * 0.8f, fr, fg, fb, 0.9f);
+        }
+    } else if (motif == 12) {
+        solid(x0, y1 + t * 0.3f, x1, y1 + t * 1.05f, fr, fg, fb, 0.95f);
+        solid(x0, y1 - t * 0.2f, x0 + t, y1 + t * 1.8f, fr, fg, fb, 0.95f);
+        solid(x1 - t, y1 - t * 0.2f, x1, y1 + t * 1.8f, fr, fg, fb, 0.95f);
+    } else if (motif == 13) {
+        float s = t * 2.4f;
+        solid(x0 - s * 2.4f, mid - s, x0 - s * 0.4f, mid + s, er, eg, eb, 0.95f);
+    } else if (motif == 14) {
+        float s = t * 1.1f;
+        auto d = [&](float px, float py) { solid(px - s, py - s, px + s, py + s, fr, fg, fb, 0.95f); };
+        d(x0, y0); d(x1, y0); d(x0, y1); d(x1, y1);
+    } else if (motif == 15) {
+        float len = t * 5.5f;
+        solid(x0 - len, y0 - t * 0.45f, x0 - t * 0.6f, y0 + t * 0.45f, fr, fg, fb, 0.95f);
+        solid(x0 - t * 0.45f, y0 - len, x0 + t * 0.45f, y0 - t * 0.6f, fr, fg, fb, 0.95f);
+        solid(x1 + t * 0.6f, y0 - t * 0.45f, x1 + len, y0 + t * 0.45f, fr, fg, fb, 0.95f);
+        solid(x1 - t * 0.45f, y0 - len, x1 + t * 0.45f, y0 - t * 0.6f, fr, fg, fb, 0.95f);
+        solid(x0 - len, y1 - t * 0.45f, x0 - t * 0.6f, y1 + t * 0.45f, fr, fg, fb, 0.95f);
+        solid(x0 - t * 0.45f, y1 + t * 0.6f, x0 + t * 0.45f, y1 + len, fr, fg, fb, 0.95f);
+        solid(x1 + t * 0.6f, y1 - t * 0.45f, x1 + len, y1 + t * 0.45f, fr, fg, fb, 0.95f);
+        solid(x1 - t * 0.45f, y1 + t * 0.6f, x1 + t * 0.45f, y1 + len, fr, fg, fb, 0.95f);
     }
 }
 
@@ -5271,8 +5408,8 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
         }
         float markY0 = y - place.size * 0.08f;
         float markY1 = y + block - place.size * 0.02f;
-        if (place.rule || place.frame)
-            TitleMarksCpu(canvas, cw, ch, markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, card.fill);
+        if (place.rule || place.frame || place.motif)
+            TitleMarksCpu(canvas, cw, ch, markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, place.motif, card.fill, card.edge);
         auto one = [&](const std::string& s, int face, float sz, float yy, float track) {
             if (s.empty()) return;
             float w = TitleWidth(face, sz, s, track);
@@ -6674,12 +6811,21 @@ static void DrawTitleCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
         int cr = (int)UnitByte(r.fr);
         int cg = (int)UnitByte(r.fg);
         int cb = (int)UnitByte(r.fb);
-        if (r.ghost) {
-            int er = (int)UnitByte(r.er);
-            int eg = (int)UnitByte(r.eg);
-            int eb = (int)UnitByte(r.eb);
-            dl->AddText(font, big, ImVec2(x - 2.0f, y), IM_COL32(er, eg, eb, 200), r.text);
+        int er = (int)UnitByte(r.er);
+        int eg = (int)UnitByte(r.eg);
+        int eb = (int)UnitByte(r.eb);
+        float mx0 = x - 6.0f;
+        float my0 = y - 3.0f;
+        float mx1 = x + ts.x + 6.0f;
+        float my1 = y + big + 3.0f;
+        ImU32 ink = IM_COL32(cr, cg, cb, 230);
+        if (r.motif == 5 || r.motif == 10) {
+            int a = r.motif == 5 ? 150 : 100;
+            dl->AddRectFilled(ImVec2(mx0, my0), ImVec2(mx1, my1), IM_COL32(er, eg, eb, a), r.motif == 5 ? 5.0f : 0.0f);
+            if (r.motif == 10) dl->AddRect(ImVec2(mx0, my0), ImVec2(mx1, my1), ink, 0.0f, 0, 1.0f);
         }
+        if (r.ghost)
+            dl->AddText(font, big, ImVec2(x - 2.0f, y), IM_COL32(er, eg, eb, 200), r.text);
         dl->AddText(font, big, ImVec2(x + 1.0f, y + 1.0f), IM_COL32(0, 0, 0, 90), r.text);
         dl->AddText(font, big, ImVec2(x, y), IM_COL32(cr, cg, cb, 255), r.text);
         if (r.rule == 1 || r.rule == 3)
@@ -6706,6 +6852,70 @@ static void DrawTitleCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
                 dl->AddLine(ImVec2(b.x, b.y), ImVec2(b.x - arm, b.y), lc, 1.2f);
                 dl->AddLine(ImVec2(b.x, b.y), ImVec2(b.x, b.y - arm * 0.6f), lc, 1.2f);
             }
+        }
+        if (r.motif == 1) {
+            dl->AddLine(ImVec2(mx0 - 3.0f, my0), ImVec2(mx0 - 3.0f, my1), ink, 1.2f);
+            dl->AddLine(ImVec2(mx0 - 3.0f, my0), ImVec2(mx0 + 5.0f, my0), ink, 1.2f);
+            dl->AddLine(ImVec2(mx0 - 3.0f, my1), ImVec2(mx0 + 5.0f, my1), ink, 1.2f);
+            dl->AddLine(ImVec2(mx1 + 3.0f, my0), ImVec2(mx1 + 3.0f, my1), ink, 1.2f);
+            dl->AddLine(ImVec2(mx1 - 5.0f, my0), ImVec2(mx1 + 3.0f, my0), ink, 1.2f);
+            dl->AddLine(ImVec2(mx1 - 5.0f, my1), ImVec2(mx1 + 3.0f, my1), ink, 1.2f);
+        } else if (r.motif == 2) {
+            float dcx = (mx0 + mx1) * 0.5f;
+            float dcy = my1 + 5.0f;
+            dl->AddTriangleFilled(ImVec2(dcx, dcy - 4.0f), ImVec2(dcx + 4.0f, dcy), ImVec2(dcx, dcy + 4.0f), ink);
+            dl->AddTriangleFilled(ImVec2(dcx, dcy - 4.0f), ImVec2(dcx, dcy + 4.0f), ImVec2(dcx - 4.0f, dcy), ink);
+        } else if (r.motif == 3) {
+            dl->AddLine(ImVec2(mx0, my1 + 2.0f), ImVec2(mx1, my1 + 2.0f), ink, 1.1f);
+            dl->AddLine(ImVec2(mx0 + 8.0f, my1 + 5.0f), ImVec2(mx1 - 8.0f, my1 + 5.0f), ink, 1.0f);
+        } else if (r.motif == 4) {
+            float my = (my0 + my1) * 0.5f;
+            for (int i = 1; i <= 3; i++) {
+                dl->AddCircleFilled(ImVec2(mx0 - 4.0f * (float)i, my), 1.3f, ink);
+                dl->AddCircleFilled(ImVec2(mx1 + 4.0f * (float)i, my), 1.3f, ink);
+            }
+        } else if (r.motif == 6) {
+            for (int i = 0; i < 4; i++)
+                dl->AddLine(ImVec2(mx0 - 10.0f + (float)i * 2.0f, my1), ImVec2(mx0 - 6.0f + (float)i * 2.0f, my0), ink, 1.1f);
+        } else if (r.motif == 7) {
+            dl->AddRectFilled(ImVec2(mx0 - 2.0f, my0), ImVec2(mx0 + 3.0f, my1), IM_COL32(er, eg, eb, 240));
+        } else if (r.motif == 8) {
+            float my = (my0 + my1) * 0.5f;
+            dl->AddLine(ImVec2(mx0 - 8.0f, my - 4.0f), ImVec2(mx0 - 4.0f, my), ink, 1.3f);
+            dl->AddLine(ImVec2(mx0 - 4.0f, my), ImVec2(mx0 - 8.0f, my + 4.0f), ink, 1.3f);
+            dl->AddLine(ImVec2(mx0 - 4.0f, my - 4.0f), ImVec2(mx0, my), ink, 1.3f);
+            dl->AddLine(ImVec2(mx0, my), ImVec2(mx0 - 4.0f, my + 4.0f), ink, 1.3f);
+        } else if (r.motif == 9) {
+            for (float dx = mx0; dx < mx1; dx += 8.0f)
+                dl->AddLine(ImVec2(dx, my1 + 2.0f), ImVec2(dx + 4.0f < mx1 ? dx + 4.0f : mx1, my1 + 2.0f), ink, 1.1f);
+        } else if (r.motif == 11) {
+            float dcx = (mx0 + mx1) * 0.5f;
+            for (int i = -2; i <= 2; i++) {
+                if (i == 0) continue;
+                float ox = dcx + (float)i * 7.0f;
+                dl->AddLine(ImVec2(ox, my0 - 7.0f), ImVec2(ox, my0 - 1.0f), ink, 1.1f);
+            }
+        } else if (r.motif == 12) {
+            dl->AddLine(ImVec2(mx0, my1 + 2.0f), ImVec2(mx1, my1 + 2.0f), ink, 1.1f);
+            dl->AddLine(ImVec2(mx0, my1 - 1.0f), ImVec2(mx0, my1 + 5.0f), ink, 1.1f);
+            dl->AddLine(ImVec2(mx1, my1 - 1.0f), ImVec2(mx1, my1 + 5.0f), ink, 1.1f);
+        } else if (r.motif == 13) {
+            float my = (my0 + my1) * 0.5f;
+            dl->AddRectFilled(ImVec2(mx0 - 8.0f, my - 3.0f), ImVec2(mx0 - 2.0f, my + 3.0f), IM_COL32(er, eg, eb, 240));
+        } else if (r.motif == 14) {
+            dl->AddCircleFilled(ImVec2(mx0, my0), 1.6f, ink);
+            dl->AddCircleFilled(ImVec2(mx1, my0), 1.6f, ink);
+            dl->AddCircleFilled(ImVec2(mx0, my1), 1.6f, ink);
+            dl->AddCircleFilled(ImVec2(mx1, my1), 1.6f, ink);
+        } else if (r.motif == 15) {
+            dl->AddLine(ImVec2(mx0 - 6.0f, my0), ImVec2(mx0 - 1.0f, my0), ink, 1.2f);
+            dl->AddLine(ImVec2(mx0, my0 - 6.0f), ImVec2(mx0, my0 - 1.0f), ink, 1.2f);
+            dl->AddLine(ImVec2(mx1 + 1.0f, my0), ImVec2(mx1 + 6.0f, my0), ink, 1.2f);
+            dl->AddLine(ImVec2(mx1, my0 - 6.0f), ImVec2(mx1, my0 - 1.0f), ink, 1.2f);
+            dl->AddLine(ImVec2(mx0 - 6.0f, my1), ImVec2(mx0 - 1.0f, my1), ink, 1.2f);
+            dl->AddLine(ImVec2(mx0, my1 + 1.0f), ImVec2(mx0, my1 + 6.0f), ink, 1.2f);
+            dl->AddLine(ImVec2(mx1 + 1.0f, my1), ImVec2(mx1 + 6.0f, my1), ink, 1.2f);
+            dl->AddLine(ImVec2(mx1, my1 + 1.0f), ImVec2(mx1, my1 + 6.0f), ink, 1.2f);
         }
         dl->PopClipRect();
         dl->AddRect(p0, p1, IM_COL32(78, 82, 96, 255), 2.0f);
@@ -7409,39 +7619,136 @@ static void TitlePaintGL(int face, float size, float x, float y, const std::stri
     glEnd();
 }
 
-static void TitleMarksGL(float x0, float y0, float x1, float y1, float weight, int rule, int frame, const float col[3]) {
-    if ((!rule && !frame) || !col) return;
+static void TitleMarksGL(float x0, float y0, float x1, float y1, float weight, int rule, int frame, int motif, const float col[3], const float edgeCol[3]) {
+    if ((!rule && !frame && !motif) || !col) return;
+    float er = edgeCol ? edgeCol[0] : col[0];
+    float eg = edgeCol ? edgeCol[1] : col[1];
+    float eb = edgeCol ? edgeCol[2] : col[2];
     glDisable(GL_TEXTURE_2D);
-    glColor4f(col[0], col[1], col[2], 0.92f);
     float t = weight < 1.0f ? 1.0f : weight;
-    auto solid = [&](float ax, float ay, float bx, float by) {
+    auto solid = [&](float ax, float ay, float bx, float by, float r, float gv, float b, float a) {
+        if (ax > bx) { float s = ax; ax = bx; bx = s; }
+        if (ay > by) { float s = ay; ay = by; by = s; }
+        glColor4f(r, gv, b, a);
         glBegin(GL_QUADS);
         glVertex2f(ax, ay); glVertex2f(bx, ay); glVertex2f(bx, by); glVertex2f(ax, by);
         glEnd();
     };
-    if (rule == 1 || rule == 3) solid(x0, y1, x1, y1 + t);
-    if (rule == 2 || rule == 3) solid(x0, y0 - t, x1, y0);
+    auto diamond = [&](float cx, float cy, float s, float r, float gv, float b, float a) {
+        glColor4f(r, gv, b, a);
+        glBegin(GL_TRIANGLES);
+        glVertex2f(cx, cy - s); glVertex2f(cx + s, cy); glVertex2f(cx, cy + s);
+        glVertex2f(cx, cy - s); glVertex2f(cx, cy + s); glVertex2f(cx - s, cy);
+        glEnd();
+    };
+    float cx = (x0 + x1) * 0.5f;
+    float mid = (y0 + y1) * 0.5f;
+    float fr = col[0], fg = col[1], fb = col[2];
+    if (motif == 5 || motif == 10) {
+        float pad = motif == 5 ? t * 1.4f : 0.0f;
+        solid(x0 - pad, y0 - pad * 0.35f, x1 + pad, y1 + pad * 0.35f, er, eg, eb, motif == 5 ? 0.55f : 0.38f);
+        if (motif == 10) {
+            solid(x0, y0, x1, y0 + t, fr, fg, fb, 0.95f);
+            solid(x0, y1 - t, x1, y1, fr, fg, fb, 0.95f);
+            solid(x0, y0, x0 + t, y1, fr, fg, fb, 0.95f);
+            solid(x1 - t, y0, x1, y1, fr, fg, fb, 0.95f);
+        }
+    }
+    if (rule == 1 || rule == 3) solid(x0, y1, x1, y1 + t, fr, fg, fb, 0.92f);
+    if (rule == 2 || rule == 3) solid(x0, y0 - t, x1, y0, fr, fg, fb, 0.92f);
     float arm = (x1 - x0) * 0.18f;
     if (arm < t * 3.0f) arm = t * 3.0f;
     if (frame == 1) {
-        solid(x0, y0, x0 + arm, y0 + t);
-        solid(x0, y0, x0 + t, y0 + arm);
-        solid(x1 - arm, y0, x1, y0 + t);
-        solid(x1 - t, y0, x1, y0 + arm);
-        solid(x0, y1 - t, x0 + arm, y1);
-        solid(x0, y1 - arm, x0 + t, y1);
-        solid(x1 - arm, y1 - t, x1, y1);
-        solid(x1 - t, y1 - arm, x1, y1);
+        solid(x0, y0, x0 + arm, y0 + t, fr, fg, fb, 0.92f);
+        solid(x0, y0, x0 + t, y0 + arm, fr, fg, fb, 0.92f);
+        solid(x1 - arm, y0, x1, y0 + t, fr, fg, fb, 0.92f);
+        solid(x1 - t, y0, x1, y0 + arm, fr, fg, fb, 0.92f);
+        solid(x0, y1 - t, x0 + arm, y1, fr, fg, fb, 0.92f);
+        solid(x0, y1 - arm, x0 + t, y1, fr, fg, fb, 0.92f);
+        solid(x1 - arm, y1 - t, x1, y1, fr, fg, fb, 0.92f);
+        solid(x1 - t, y1 - arm, x1, y1, fr, fg, fb, 0.92f);
     } else if (frame == 2) {
-        solid(x0, y0, x1, y0 + t);
-        solid(x0, y1 - t, x1, y1);
-        solid(x0, y0, x0 + t, y1);
-        solid(x1 - t, y0, x1, y1);
+        solid(x0, y0, x1, y0 + t, fr, fg, fb, 0.92f);
+        solid(x0, y1 - t, x1, y1, fr, fg, fb, 0.92f);
+        solid(x0, y0, x0 + t, y1, fr, fg, fb, 0.92f);
+        solid(x1 - t, y0, x1, y1, fr, fg, fb, 0.92f);
     } else if (frame == 3) {
-        float mid = (y0 + y1) * 0.5f;
         float h = (y1 - y0) * 0.35f;
-        solid(x0, mid - h, x0 + t, mid + h);
-        solid(x1 - t, mid - h, x1, mid + h);
+        solid(x0, mid - h, x0 + t, mid + h, fr, fg, fb, 0.92f);
+        solid(x1 - t, mid - h, x1, mid + h, fr, fg, fb, 0.92f);
+    }
+    if (motif == 1) {
+        float cap = t * 4.0f;
+        solid(x0 - t * 2.0f, y0, x0 - t, y1, fr, fg, fb, 0.95f);
+        solid(x0 - t * 2.0f, y0, x0 + cap, y0 + t, fr, fg, fb, 0.95f);
+        solid(x0 - t * 2.0f, y1 - t, x0 + cap, y1, fr, fg, fb, 0.95f);
+        solid(x1 + t, y0, x1 + t * 2.0f, y1, fr, fg, fb, 0.95f);
+        solid(x1 - cap, y0, x1 + t * 2.0f, y0 + t, fr, fg, fb, 0.95f);
+        solid(x1 - cap, y1 - t, x1 + t * 2.0f, y1, fr, fg, fb, 0.95f);
+    } else if (motif == 2) {
+        diamond(cx, y1 + t * 3.6f, t * 2.6f, fr, fg, fb, 0.95f);
+    } else if (motif == 3) {
+        float inset = (x1 - x0) * 0.08f;
+        solid(x0, y1 + t * 0.5f, x1, y1 + t * 1.15f, fr, fg, fb, 0.95f);
+        solid(x0 + inset, y1 + t * 2.1f, x1 - inset, y1 + t * 2.7f, fr, fg, fb, 0.95f);
+    } else if (motif == 4) {
+        for (int i = 1; i <= 3; i++) {
+            float o = t * (2.2f + (float)i * 3.1f);
+            float s = t * 0.9f;
+            solid(x0 - o - s, mid - s, x0 - o + s, mid + s, fr, fg, fb, 0.95f);
+            solid(x1 + o - s, mid - s, x1 + o + s, mid + s, fr, fg, fb, 0.95f);
+        }
+    } else if (motif == 6) {
+        for (int i = 0; i < 5; i++) {
+            float ox = x0 - t * 7.0f + (float)i * t * 0.9f;
+            float oy = y1 - t * 1.2f - (float)i * t * 0.85f;
+            solid(ox, oy, ox + t * 1.15f, oy + t * 2.6f, fr, fg, fb, 0.92f);
+        }
+    } else if (motif == 7) {
+        solid(x0 - t * 0.2f, y0, x0 + t * 2.4f, y1, er, eg, eb, 0.95f);
+    } else if (motif == 8) {
+        auto chev = [&](float ox) {
+            solid(ox, mid - t * 3.2f, ox + t, mid, fr, fg, fb, 0.95f);
+            solid(ox + t * 0.8f, mid - t * 0.5f, ox + t * 1.8f, mid + t * 3.2f, fr, fg, fb, 0.95f);
+        };
+        chev(x0 - t * 7.0f);
+        chev(x0 - t * 3.6f);
+    } else if (motif == 9) {
+        float dash = t * 3.0f;
+        float step = dash + t * 1.8f;
+        if (step < 1.0f) step = 1.0f;
+        for (float x = x0; x < x1; x += step) {
+            float x2 = x + dash < x1 ? x + dash : x1;
+            solid(x, y1, x2, y1 + t, fr, fg, fb, 0.95f);
+        }
+    } else if (motif == 11) {
+        for (int i = -3; i <= 3; i++) {
+            if (i == 0) continue;
+            float ox = cx + (float)i * t * 3.6f;
+            float h = (i % 2 == 0) ? t * 5.0f : t * 3.0f;
+            solid(ox - t * 0.4f, y0 - h, ox + t * 0.4f, y0 - t * 0.8f, fr, fg, fb, 0.9f);
+        }
+    } else if (motif == 12) {
+        solid(x0, y1 + t * 0.3f, x1, y1 + t * 1.05f, fr, fg, fb, 0.95f);
+        solid(x0, y1 - t * 0.2f, x0 + t, y1 + t * 1.8f, fr, fg, fb, 0.95f);
+        solid(x1 - t, y1 - t * 0.2f, x1, y1 + t * 1.8f, fr, fg, fb, 0.95f);
+    } else if (motif == 13) {
+        float s = t * 2.4f;
+        solid(x0 - s * 2.4f, mid - s, x0 - s * 0.4f, mid + s, er, eg, eb, 0.95f);
+    } else if (motif == 14) {
+        float s = t * 1.1f;
+        auto d = [&](float px, float py) { solid(px - s, py - s, px + s, py + s, fr, fg, fb, 0.95f); };
+        d(x0, y0); d(x1, y0); d(x0, y1); d(x1, y1);
+    } else if (motif == 15) {
+        float len = t * 5.5f;
+        solid(x0 - len, y0 - t * 0.45f, x0 - t * 0.6f, y0 + t * 0.45f, fr, fg, fb, 0.95f);
+        solid(x0 - t * 0.45f, y0 - len, x0 + t * 0.45f, y0 - t * 0.6f, fr, fg, fb, 0.95f);
+        solid(x1 + t * 0.6f, y0 - t * 0.45f, x1 + len, y0 + t * 0.45f, fr, fg, fb, 0.95f);
+        solid(x1 - t * 0.45f, y0 - len, x1 + t * 0.45f, y0 - t * 0.6f, fr, fg, fb, 0.95f);
+        solid(x0 - len, y1 - t * 0.45f, x0 - t * 0.6f, y1 + t * 0.45f, fr, fg, fb, 0.95f);
+        solid(x0 - t * 0.45f, y1 + t * 0.6f, x0 + t * 0.45f, y1 + len, fr, fg, fb, 0.95f);
+        solid(x1 + t * 0.6f, y1 - t * 0.45f, x1 + len, y1 + t * 0.45f, fr, fg, fb, 0.95f);
+        solid(x1 - t * 0.45f, y1 + t * 0.6f, x1 + t * 0.45f, y1 + len, fr, fg, fb, 0.95f);
     }
 }
 
@@ -7619,8 +7926,8 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
         }
         float markY0 = y - place.size * 0.08f;
         float markY1 = y + block - place.size * 0.02f;
-        if (place.rule || place.frame) {
-            TitleMarksGL(markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, card.fill);
+        if (place.rule || place.frame || place.motif) {
+            TitleMarksGL(markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, place.motif, card.fill, card.edge);
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
         }
