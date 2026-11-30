@@ -84,9 +84,11 @@ ripple insert, or panels-above-timeline.
   the next letter. `PlacePanel` uses `ImGuiCond_Appearing` and does not
   refocus every frame, so the subtitle windows can be dragged and edited.
   The style window is shifted left of the text window.
-- Export FPS 120 and 240 always use RIFE. The movie is rendered at 60, then
-  RIFE inserts one frame (120) or three (240, at 0.25 / 0.5 / 0.75). 72 is
-  multiplier 3 from a 24 fps render (timesteps 1/3 and 2/3), `exFpsIdx` 6.
+- Export FPS 120 and 240 do not force RIFE. Neither does 72. The Frame
+  interpolation checkbox is the only switch. Off renders every frame at the
+  chosen rate, including 72. On keeps the old path: 120 and 240 render at 60,
+  then RIFE inserts one frame (120) or three (240, at 0.25 / 0.5 / 0.75). 72
+  is multiplier 3 from a 24 fps render (timesteps 1/3 and 2/3), `exFpsIdx` 6.
   24, 30, 50 and 60 stay on `exFpsIdx` 0–3. 4 is 120, 5 is 240. Do not
   renumber them. Every RIFE frame is an ensemble average of both directions.
   Export can also write audio only (`exOutKind` 1): MP3 of the timeline mix,

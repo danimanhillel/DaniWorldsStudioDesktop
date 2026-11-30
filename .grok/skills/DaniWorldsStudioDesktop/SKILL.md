@@ -583,10 +583,12 @@ Phases:
 0. Render the timeline into an mp4 at the chosen export size.
 1. RIFE (`BeginRifePass` / `StepRife`), only if `exRife` and fps is even and `>= 48`.
    50 and 60 still render at half (`fps/2`) and insert one midpoint (`t = 0.5`).
-   72 always turns RIFE on: the movie is rendered at 24, then RIFE inserts two
-   frames (`t = 1/3`, `2/3`). That is the ComfyUI multiplier 3 path. `exFpsIdx`
-   6 is 72. Do not renumber 0–5.
-   120 and 240 always turn RIFE on: the movie is rendered at 60, then RIFE
+   72, 120, and 240 do **not** turn RIFE on by themselves. The Frame interpolation
+   checkbox (and the RIFE menu item) is the only switch. Off means the movie
+   is rendered at that fps, including 72. On keeps the old path: 72 is rendered
+   at 24, then RIFE inserts two frames (`t = 1/3`, `2/3`). `exFpsIdx` 6 is 72.
+   Do not renumber 0–5.
+   120 and 240, only when interpolation is on, render at 60, then RIFE
    inserts one frame for 120 (`t = 0.5`) or three for 240 (`t = 0.25`, `0.5`,
    `0.75`). `exFpsIdx` 0–3 stay 24, 30, 50, 60. 4 is 120, 5 is 240. Do not
    renumber them. The final file is `outFps`. `RifeRun` **refuses** `w` or `h` `> 3840`.

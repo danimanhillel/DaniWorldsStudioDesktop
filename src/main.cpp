@@ -3452,7 +3452,6 @@ bool ExportSession::Begin(const std::string& outPath, int width, int height, int
     tempPath.clear();
     bool highFps = framesPerSec == 120 || framesPerSec == 240;
     bool triple = framesPerSec == 72;
-    if (highFps || triple) useRife = true;
     if (useRife && (highFps || triple || (framesPerSec >= 48 && (framesPerSec % 2) == 0))) {
         outFps = framesPerSec;
         if (triple) {
@@ -14954,18 +14953,17 @@ int main(int argc, char* argv[]) {
             fps = fpsVals[exFpsIdx < 0 || exFpsIdx > 6 ? 1 : exFpsIdx];
             bool highFps = fps >= 120;
             bool triple = fps == 72;
-            if (highFps || triple) exRife = true;
             ExportDims(exAspect, exRes, ew, eh);
             ImGui::Separator();
             ImGui::Text("Output: %d x %d   @ %d fps", ew, eh, fps);
             if (exRes == 3 || exRes == 4) ImGui::TextDisabled("4K and 8K take a long time.");
-            ImGui::BeginDisabled(highFps || triple);
             ImGui::Checkbox("Frame interpolation", &exRife);
-            ImGui::EndDisabled();
-            if (triple)
+            if (exRife && triple)
                 ImGui::TextDisabled("72 is multiplier 3 from a 24 fps render, ensemble on, like the ComfyUI graph. Subtitles are added after.");
-            else if (highFps)
+            else if (exRife && highFps)
                 ImGui::TextDisabled("120 and 240 are made with RIFE from a 60 fps render. Ensemble is on. Subtitles are added after.");
+            else if (triple || highFps)
+                ImGui::TextDisabled("72, 120, and 240 render every frame at that rate. Turn interpolation on to use RIFE.");
             else
                 ImGui::TextDisabled("Renders the movie first, then fills frames on the GPU. Ensemble is on. 50 or 60 fps. Subtitles are added after.");
             ImGui::TextDisabled("%s", RifeProbe().detail.c_str());
