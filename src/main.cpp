@@ -406,6 +406,8 @@ ImFont* titleScript = nullptr;
 ImFont* titleSerifHe = nullptr;
 ImFont* titleBoldHe = nullptr;
 ImFont* titleScriptHe = nullptr;
+static const int kFaceCount = 14;
+ImFont* titleMore[10] = {};
 BusSegment previewGrade;
 bool previewGradeOn = false;
 int colorClip = -1;
@@ -5381,7 +5383,14 @@ static ImFont* FaceFont(int face) {
     if (face == 1) chosen = titleSans ? titleSans : subtitleFont;
     else if (face == 2) chosen = titleScript ? titleScript : titleSerif;
     else if (face == 3) chosen = titleBold ? titleBold : titleSerif;
+    else if (face >= 4 && face < kFaceCount) chosen = titleMore[face - 4];
     else chosen = titleSerif;
+    if (!chosen && face >= 4) {
+        if (face == 4 || face == 5) chosen = titleBold ? titleBold : titleSans;
+        else if (face == 10) chosen = titleSerif;
+        else if (face == 7 || face == 8 || face == 9 || face == 12) chosen = titleScript ? titleScript : titleSerif;
+        else chosen = titleSans;
+    }
     if (!chosen) chosen = subtitleFont ? subtitleFont : ImGui::GetFont();
     return chosen;
 }
@@ -5394,9 +5403,9 @@ static const ImFontGlyph* GlyphIn(ImFont* font, unsigned cp) {
 }
 
 static ImFont* FaceHebrew(int face) {
-    if (face == 1) return titleSans ? titleSans : subtitleFont;
-    if (face == 2) return titleScriptHe ? titleScriptHe : subtitleFont;
-    if (face == 3) return titleBoldHe ? titleBoldHe : titleSerifHe;
+    if (face == 1 || face == 6 || face == 11 || face == 13) return titleSans ? titleSans : subtitleFont;
+    if (face == 2 || face == 7 || face == 8 || face == 9 || face == 12) return titleScriptHe ? titleScriptHe : subtitleFont;
+    if (face == 3 || face == 4 || face == 5) return titleBoldHe ? titleBoldHe : titleSerifHe;
     return titleSerifHe ? titleSerifHe : subtitleFont;
 }
 
@@ -11455,7 +11464,7 @@ bool LoadProject(const std::string& path) {
                     if (edgeAmt > 0.08f) edgeAmt = 0.08f;
                     card.edgeAmt = edgeAmt;
                     card.shade = Clamp01(shade);
-                    card.face = (face < 0 || face > 3) ? 0 : face;
+                    card.face = (face < 0 || face >= kFaceCount) ? 0 : face;
                     card.scriptLine = scriptLine ? 1 : 0;
                 }
                 size_t tab = body.find('\t');
@@ -12017,6 +12026,60 @@ int main(int argc, char* argv[]) {
         titleSerifHe = addFace(serifHeList, 3);
         titleBoldHe = addFace(boldHeList, 3);
         titleScriptHe = addFace(scriptHeList, 3);
+        const char* impactList[] = { "C:\\Windows\\Fonts\\impact.ttf" };
+        const char* blackList[] = {
+            "C:\\Windows\\Fonts\\ariblk.ttf",
+            "C:\\Windows\\Fonts\\seguibl.ttf"
+        };
+        const char* monoList[] = {
+            "C:\\Windows\\Fonts\\CascadiaMono.ttf",
+            "C:\\Windows\\Fonts\\consolab.ttf",
+            "C:\\Windows\\Fonts\\consola.ttf",
+            "C:\\Windows\\Fonts\\courbd.ttf"
+        };
+        const char* markerList[] = {
+            "C:\\Windows\\Fonts\\Inkfree.ttf",
+            "C:\\Windows\\Fonts\\segoepr.ttf"
+        };
+        const char* comicList[] = {
+            "C:\\Windows\\Fonts\\comicbd.ttf",
+            "C:\\Windows\\Fonts\\comic.ttf",
+            "C:\\Windows\\Fonts\\mvboli.ttf"
+        };
+        const char* printList[] = {
+            "C:\\Windows\\Fonts\\segoeprb.ttf",
+            "C:\\Windows\\Fonts\\segoepr.ttf"
+        };
+        const char* thinList[] = {
+            "C:\\Windows\\Fonts\\segoeuil.ttf",
+            "C:\\Windows\\Fonts\\calibril.ttf",
+            "C:\\Windows\\Fonts\\corbel.ttf"
+        };
+        const char* futureList[] = {
+            "C:\\Windows\\Fonts\\bahnschrift.ttf",
+            "C:\\Windows\\Fonts\\frahv.ttf",
+            "C:\\Windows\\Fonts\\framd.ttf",
+            "C:\\Windows\\Fonts\\tahomabd.ttf"
+        };
+        const char* roundList[] = {
+            "C:\\Windows\\Fonts\\mvboli.ttf",
+            "C:\\Windows\\Fonts\\comic.ttf"
+        };
+        const char* consoleList[] = {
+            "C:\\Windows\\Fonts\\OCRAEXT.TTF",
+            "C:\\Windows\\Fonts\\lucon.ttf",
+            "C:\\Windows\\Fonts\\courbd.ttf"
+        };
+        titleMore[0] = addFace(impactList, 1);
+        titleMore[1] = addFace(blackList, 2);
+        titleMore[2] = addFace(monoList, 4);
+        titleMore[3] = addFace(markerList, 2);
+        titleMore[4] = addFace(comicList, 3);
+        titleMore[5] = addFace(printList, 2);
+        titleMore[6] = addFace(thinList, 3);
+        titleMore[7] = addFace(futureList, 4);
+        titleMore[8] = addFace(roundList, 2);
+        titleMore[9] = addFace(consoleList, 3);
     }
     ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
     ImGui_ImplOpenGL3_Init("#version 130");
@@ -14374,7 +14437,7 @@ int main(int argc, char* argv[]) {
                 ImGui::SliderFloat("Rotate", &card.rot, -180.0f, 180.0f, "%.0f");
                 if (card.rot < -180.0f) card.rot = -180.0f;
                 if (card.rot > 180.0f) card.rot = 180.0f;
-                if (card.face < 0 || card.face > 3) card.face = 0;
+                if (card.face < 0 || card.face >= kFaceCount) card.face = 0;
                 ImGui::TextUnformatted("Face");
                 ImGui::RadioButton("Serif", &card.face, 0);
                 ImGui::SameLine();
@@ -14383,6 +14446,23 @@ int main(int argc, char* argv[]) {
                 ImGui::RadioButton("Script", &card.face, 2);
                 ImGui::SameLine();
                 ImGui::RadioButton("Bold", &card.face, 3);
+                ImGui::RadioButton("Impact", &card.face, 4);
+                ImGui::SameLine();
+                ImGui::RadioButton("Black", &card.face, 5);
+                ImGui::SameLine();
+                ImGui::RadioButton("Mono", &card.face, 6);
+                ImGui::SameLine();
+                ImGui::RadioButton("Marker", &card.face, 7);
+                ImGui::RadioButton("Comic", &card.face, 8);
+                ImGui::SameLine();
+                ImGui::RadioButton("Print", &card.face, 9);
+                ImGui::SameLine();
+                ImGui::RadioButton("Thin", &card.face, 10);
+                ImGui::SameLine();
+                ImGui::RadioButton("Future", &card.face, 11);
+                ImGui::RadioButton("Round", &card.face, 12);
+                ImGui::SameLine();
+                ImGui::RadioButton("Console", &card.face, 13);
                 bool script = card.scriptLine != 0;
                 if (ImGui::Checkbox("Script second line", &script)) card.scriptLine = script ? 1 : 0;
                 ImGui::Separator();
