@@ -87,7 +87,8 @@ new generator or a clean rebuild unless they ask.
   **before** the trailing `#ifdef _MSC_VER` / `#pragma optimize("", on)`.
   A brace counter that treats the letters `str` as a string delimiter is wrong;
   only a real quote toggles string mode.
-- Never name a variable `far` or `near`. Windows headers `#define` both.
+- Never name a variable `far`, `near`, or `small`. Windows headers `#define` them
+  (`small` is `char` in `rpcndr.h`). `float small` became `float char` (`C2632`).
   `bool far = ...` became `bool = ...` (`C2513` at the old line 6367, fixed in
   `18eff73` by renaming to `behind`).
 

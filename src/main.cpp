@@ -6333,14 +6333,14 @@ static void DrawTitleCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
     float cx = (p0.x + p1.x) * 0.5f;
     float cy = (p0.y + p1.y) * 0.5f;
     float big = std::max(11.0f, h * 0.28f);
-    float small = std::max(9.0f, h * 0.16f);
+    float subPx = std::max(9.0f, h * 0.16f);
     bool bar = false;
     bool left = false;
     if (kind == 1) { main = "Headline"; cy = p0.y + h * 0.28f; }
     else if (kind == 2) { main = "Name"; under = "Role"; cy = p0.y + h * 0.72f; bar = true; }
     else if (kind == 3) { main = "Name"; under = "A film by"; cy = p0.y + h * 0.55f; }
     else if (kind == 4) { main = "Chapter"; left = true; cx = p0.x + w * 0.12f; }
-    else if (kind == 5) { main = "Note"; left = true; cx = p0.x + w * 0.1f; cy = p0.y + h * 0.28f; big = small; }
+    else if (kind == 5) { main = "Note"; left = true; cx = p0.x + w * 0.1f; cy = p0.y + h * 0.28f; big = subPx; }
     else if (kind == 6) { main = "Title"; under = "Line"; cy = p0.y + h * 0.74f; bar = true; }
     else if (kind == 7) { main = "End"; big = std::max(13.0f, h * 0.34f); }
     if (bar) {
@@ -6353,9 +6353,9 @@ static void DrawTitleCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
         float x = left ? cx : cx - ts.x * 0.5f;
         dl->AddText(font, size, ImVec2(x, y), col, s);
     };
-    if (kind == 3 && under) textAt(under, small, cy - small * 1.3f, IM_COL32(180, 180, 180, 255));
+    if (kind == 3 && under) textAt(under, subPx, cy - subPx * 1.3f, IM_COL32(180, 180, 180, 255));
     textAt(main, big, cy - big * 0.5f, IM_COL32(245, 245, 245, 255));
-    if (kind != 3 && under) textAt(under, small, cy + big * 0.45f, IM_COL32(190, 190, 190, 255));
+    if (kind != 3 && under) textAt(under, subPx, cy + big * 0.45f, IM_COL32(190, 190, 190, 255));
     dl->PopClipRect();
     dl->AddRect(p0, p1, IM_COL32(78, 82, 96, 255), 2.0f);
 }
