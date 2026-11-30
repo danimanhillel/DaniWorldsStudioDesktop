@@ -170,6 +170,16 @@ struct Subtitle {
     std::string text;
 };
 
+struct TitleCard {
+    float start = 0.0f;
+    float duration = 4.0f;
+    int kind = 0;
+    std::string text;
+    std::string sub;
+    float x = 0.5f;
+    float y = 0.46f;
+};
+
 struct SubStyle {
     float text[3] = {1.0f, 1.0f, 1.0f};
     bool border = true;
@@ -205,6 +215,7 @@ std::vector<MediaItem> media;
 std::vector<Clip> clips;
 std::vector<BusSegment> bus;
 std::vector<Subtitle> subs;
+std::vector<TitleCard> titles;
 SubStyle subStyle;
 std::vector<ThumbBlit> thumbBlits;
 float currentTime = 0.0f;
@@ -342,6 +353,21 @@ int draggingSub = -1;
 float subDragOffset = 0.0f;
 int trimmingSub = -1;
 int trimSubSide = 0;
+int selectedTitle = -1;
+int draggingTitle = -1;
+int trimmingTitle = -1;
+int trimTitleSide = 0;
+float titleDragOff = 0.0f;
+bool titlePosDrag = false;
+bool titleEditorOpen = false;
+bool titlePanelHolds = false;
+float titlesOriginX = 0.0f;
+ImVec4 titlePanelRect(0, 0, 0, 0);
+ImVec4 titleHit(0, 0, 0, 0);
+char titleBuf[2][256] = {};
+int titleBufChars[2] = {};
+bool titleArm[2] = {};
+int titleEditId = -1;
 bool recordFit = false;
 bool fitValid = false;
 ImVec2 fitA(0, 0), fitB(0, 0);
@@ -1859,6 +1885,7 @@ static double ProjectEnd() {
         end = std::max(end, e);
     }
     for (const auto& s : subs) end = std::max(end, (double)s.start + (double)s.duration);
+    for (const auto& t : titles) end = std::max(end, (double)t.start + (double)t.duration);
     return end;
 }
 
@@ -2926,6 +2953,7 @@ bool ExportSession::Begin(const std::string& outPath, int width, int height, int
         timelineEnd = std::max(timelineEnd, end);
     }
     for (const auto& s : subs) timelineEnd = std::max(timelineEnd, (double)s.start + (double)s.duration);
+    for (const auto& t : titles) timelineEnd = std::max(timelineEnd, (double)t.start + (double)t.duration);
     if (timelineEnd < 0.05 || (clips.empty() && subs.empty())) { status = "Nothing to export"; previewStatus = status; return false; }
     path = outPath;
     fps = framesPerSec;
@@ -3533,6 +3561,40 @@ static int SubInputCallback(ImGuiInputTextCallbackData* data) {
     return 0;
 }
 
+static int TitleInputCallback(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag != ImGuiInputTextFlags_CallbackAlways) return 0;
+    int field = (int)(intptr_t)data->UserData;
+    if (field < 0 || field > 1) field = 0;
+    std::string s(data->Buf, data->BufTextLen);
+    bool heb = HasHebrew(s);
+    if (heb && titleArm[field]) {
+        data->CursorPos = 0;
+        data->SelectionStart = 0;
+        data->SelectionEnd = 0;
+        titleArm[field] = false;
+    }
+    if (heb && data->BufTextLen > titleBufChars[field]) {
+        data->CursorPos = 0;
+        data->SelectionStart = 0;
+        data->SelectionEnd = 0;
+    }
+    if (heb && ImGui::IsKeyPressed(ImGuiKey_Backspace) && data->CursorPos == 0 && data->BufTextLen > 0) {
+        int n = Utf8CharLen(data->Buf);
+        if (n > data->BufTextLen) n = data->BufTextLen;
+        data->DeleteChars(0, n);
+    }
+    titleBufChars[field] = data->BufTextLen;
+    return 0;
+}
+
+static void LoadTitleField(int field, const std::string& logical) {
+    if (field < 0 || field > 1) return;
+    std::string shown = HasHebrew(logical) ? ReverseUtf8(logical) : logical;
+    snprintf(titleBuf[field], sizeof(titleBuf[field]), "%s", shown.c_str());
+    titleBufChars[field] = (int)strlen(titleBuf[field]);
+    titleArm[field] = HasHebrew(shown);
+}
+
 static bool RectHit(const ImVec4& r, const ImVec2& m) {
     return r.z > r.x && m.x >= r.x && m.y >= r.y && m.x <= r.z && m.y <= r.w;
 }
@@ -3548,6 +3610,7 @@ static bool ClickOutsidePanels() {
     if (xformOpen && m.x >= previewPanelMin.x && m.y >= previewPanelMin.y && m.x <= previewPanelMax.x && m.y <= previewPanelMax.y) return false;
     if (subEditorOpen && RectHit(subPanelRect, m)) return false;
     if (subStyleOpen && RectHit(subStyleRect, m)) return false;
+    if (titleEditorOpen && RectHit(titlePanelRect, m)) return false;
     if (mediaPanelOpen && RectHit(mediaPanelRect, m)) return false;
     if (audioPanelOpen && RectHit(audioPanelRect, m)) return false;
     if (floatMediaOpen && RectHit(floatMediaRect, m)) return false;
@@ -4150,6 +4213,7 @@ static void DrawCinemaPreview() {
     for (const auto& c : clips) span = std::max(span, c.startTime + c.duration);
     for (const auto& b : bus) span = std::max(span, b.start + b.duration);
     for (const auto& s : subs) span = std::max(span, s.start + s.duration);
+    for (const auto& t : titles) span = std::max(span, t.start + t.duration);
     for (const auto& o : gOverlays) span = std::max(span, o.start + o.duration);
     if (currentTime + 0.5f > span) span = currentTime + 0.5f;
     ImGui::InvisibleButton("##cinescrub", ImVec2(innerW, scrubH));
@@ -4727,6 +4791,58 @@ static void ActiveSubs(float t, std::vector<int>& ids) {
     }
 }
 
+static const char* TitleKindName(int kind) {
+    static const char* names[] = {"Center", "Upper", "Lower", "Credits", "Side", "Corner", "Bar", "Closing"};
+    if (kind < 0 || kind > 7) return "Title";
+    return names[kind];
+}
+
+static void TitleDefaults(TitleCard& t) {
+    t.text = "Title";
+    t.sub.clear();
+    t.x = 0.5f;
+    t.y = 0.46f;
+    t.duration = 4.0f;
+    switch (t.kind) {
+    case 1: t.text = "Headline"; t.y = 0.16f; break;
+    case 2: t.text = "Name"; t.sub = "Role"; t.y = 0.82f; break;
+    case 3: t.text = "Name"; t.sub = "A film by"; t.y = 0.58f; t.duration = 6.0f; break;
+    case 4: t.text = "Chapter"; t.x = 0.16f; t.y = 0.50f; break;
+    case 5: t.text = "Note"; t.x = 0.14f; t.y = 0.12f; break;
+    case 6: t.text = "Title"; t.sub = "Subtitle"; t.y = 0.88f; break;
+    case 7: t.text = "The End"; t.y = 0.46f; t.duration = 5.0f; break;
+    default: break;
+    }
+}
+
+struct TitlePlace {
+    float size = 48.0f;
+    float subSize = 28.0f;
+    int align = 0;
+    bool bar = false;
+    bool subAbove = false;
+};
+
+static TitlePlace TitlePlaceOf(int kind, float frameH) {
+    TitlePlace p;
+    if (frameH < 40.0f) frameH = 40.0f;
+    p.size = frameH * 0.072f;
+    p.subSize = frameH * 0.036f;
+    switch (kind) {
+    case 1: p.size = frameH * 0.064f; break;
+    case 2: p.size = frameH * 0.050f; p.subSize = frameH * 0.030f; p.bar = true; break;
+    case 3: p.size = frameH * 0.040f; p.subSize = frameH * 0.028f; p.subAbove = true; break;
+    case 4: p.align = 1; p.size = frameH * 0.056f; break;
+    case 5: p.align = 1; p.size = frameH * 0.032f; break;
+    case 6: p.size = frameH * 0.046f; p.subSize = frameH * 0.026f; p.bar = true; break;
+    case 7: p.size = frameH * 0.090f; break;
+    default: break;
+    }
+    if (p.size < 14.0f) p.size = 14.0f;
+    if (p.subSize < 12.0f) p.subSize = 12.0f;
+    return p;
+}
+
 static void BurnSubtitles(uint8_t* canvas, int cw, int ch, float t) {
     std::vector<int> ids;
     ActiveSubs(t, ids);
@@ -4776,6 +4892,76 @@ static void BurnSubtitles(uint8_t* canvas, int cw, int ch, float t) {
             y += lineH;
         }
         yBottom -= blockH + size * 0.35f;
+    }
+}
+
+static void FillBar(uint8_t* canvas, int cw, int ch, int x0, int y0, int x1, int y1, float alpha) {
+    if (!canvas || alpha <= 0.01f) return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > cw) x1 = cw;
+    if (y1 > ch) y1 = ch;
+    for (int y = y0; y < y1; y++) {
+        uint8_t* row = canvas + ((size_t)y * (size_t)cw) * 4;
+        for (int x = x0; x < x1; x++) {
+            uint8_t* d = row + (size_t)x * 4;
+            d[0] = (uint8_t)std::lround(8 * alpha + d[0] * (1.0f - alpha));
+            d[1] = (uint8_t)std::lround(10 * alpha + d[1] * (1.0f - alpha));
+            d[2] = (uint8_t)std::lround(14 * alpha + d[2] * (1.0f - alpha));
+        }
+    }
+}
+
+static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
+    if (!canvas || cw < 8 || ch < 8 || fontAtlas.empty()) return;
+    ImFont* font = subtitleFont ? subtitleFont : ImGui::GetFont();
+    if (!font) return;
+    for (int i = 0; i < (int)titles.size(); i++) {
+        const TitleCard& card = titles[i];
+        if (card.text.empty() && card.sub.empty()) continue;
+        if (t < card.start || t >= card.start + card.duration) continue;
+        TitlePlace place = TitlePlaceOf(card.kind, (float)ch);
+        std::string main = HasHebrew(card.text) ? ReverseUtf8(card.text) : card.text;
+        std::string under = HasHebrew(card.sub) ? ReverseUtf8(card.sub) : card.sub;
+        float lineH = place.size * 1.12f;
+        float subH = place.subSize * 1.12f;
+        float block = 0;
+        if (!main.empty()) block += lineH;
+        if (!under.empty()) block += subH;
+        if (block < 1.0f) continue;
+        float ax = card.x * (float)cw;
+        float ay = card.y * (float)ch;
+        float y = ay - block * 0.5f;
+        auto widthOf = [&](const std::string& s, float sz) { return TextWidth(font, sz, s); };
+        float widest = 0;
+        if (!main.empty()) widest = std::max(widest, widthOf(main, place.size));
+        if (!under.empty()) widest = std::max(widest, widthOf(under, place.subSize));
+        float left = place.align == 1 ? ax : ax - widest * 0.5f;
+        if (place.bar) {
+            int x0 = (int)(left - place.size * 0.45f);
+            int x1 = (int)(left + widest + place.size * 0.45f);
+            if (place.align == 0) {
+                x0 = (int)(ax - widest * 0.5f - place.size * 0.55f);
+                x1 = (int)(ax + widest * 0.5f + place.size * 0.55f);
+            }
+            FillBar(canvas, cw, ch, x0, (int)(y - place.size * 0.2f), x1, (int)(y + block + place.size * 0.15f), 0.72f);
+        }
+        auto one = [&](const std::string& s, float sz, float yy) {
+            if (s.empty()) return;
+            float w = widthOf(s, sz);
+            float x = place.align == 1 ? left : ax - w * 0.5f;
+            float edge = std::max(1.0f, sz * 0.045f);
+            DrawTextLine(canvas, cw, ch, font, sz, x, yy, s, 245, 245, 245, 0, 0, 0, edge);
+        };
+        if (place.subAbove) {
+            one(under, place.subSize, y);
+            if (!under.empty()) y += subH;
+            one(main, place.size, y);
+        } else {
+            one(main, place.size, y);
+            if (!main.empty()) y += lineH;
+            one(under, place.subSize, y);
+        }
     }
 }
 
@@ -5025,6 +5211,7 @@ void ExportSession::Step() {
     OverlayStamp(canvas.data(), w, h, (float)t);
     if (const BusSegment* bs = BusAt((float)t)) GradeCanvas(canvas.data(), w, h, *bs, frameIndex);
     if (burnSubs && !rifeOn) BurnSubtitles(canvas.data(), w, h, (float)t);
+    BurnTitles(canvas.data(), w, h, (float)t);
     if (!vframe || av_frame_make_writable(vframe) < 0) { Fail("Video frame failed"); return; }
     uint8_t* srcData[1] = { canvas.data() };
     int srcLines[1] = { w * 4 };
@@ -5260,6 +5447,7 @@ void ExportSession::StepRife() {
     }
     if (src && canvas.size() == prevRGBA.size()) memcpy(canvas.data(), src, canvas.size());
     if (burnSubs) BurnSubtitles(canvas.data(), w, h, (float)t);
+    BurnTitles(canvas.data(), w, h, (float)t);
     if (!vframe || av_frame_make_writable(vframe) < 0) { Fail("Video frame failed"); return; }
     uint8_t* data[1] = { canvas.data() };
     int lines[1] = { w * 4 };
@@ -6133,6 +6321,45 @@ static void DrawAnimCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
     dl->PopClipRect();
 }
 
+static void DrawTitleCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
+    if (!dl) return;
+    dl->AddRectFilled(p0, p1, IM_COL32(8, 8, 12, 255), 2.0f);
+    dl->PushClipRect(p0, p1, true);
+    float w = p1.x - p0.x;
+    float h = p1.y - p0.y;
+    ImFont* font = ImGui::GetFont();
+    const char* main = "Title";
+    const char* under = nullptr;
+    float cx = (p0.x + p1.x) * 0.5f;
+    float cy = (p0.y + p1.y) * 0.5f;
+    float big = std::max(11.0f, h * 0.28f);
+    float small = std::max(9.0f, h * 0.16f);
+    bool bar = false;
+    bool left = false;
+    if (kind == 1) { main = "Headline"; cy = p0.y + h * 0.28f; }
+    else if (kind == 2) { main = "Name"; under = "Role"; cy = p0.y + h * 0.72f; bar = true; }
+    else if (kind == 3) { main = "Name"; under = "A film by"; cy = p0.y + h * 0.55f; }
+    else if (kind == 4) { main = "Chapter"; left = true; cx = p0.x + w * 0.12f; }
+    else if (kind == 5) { main = "Note"; left = true; cx = p0.x + w * 0.1f; cy = p0.y + h * 0.28f; big = small; }
+    else if (kind == 6) { main = "Title"; under = "Line"; cy = p0.y + h * 0.74f; bar = true; }
+    else if (kind == 7) { main = "End"; big = std::max(13.0f, h * 0.34f); }
+    if (bar) {
+        float y0 = cy - h * 0.22f;
+        float y1 = cy + h * 0.22f;
+        dl->AddRectFilled(ImVec2(p0.x, y0), ImVec2(p1.x, y1), IM_COL32(20, 24, 32, 230));
+    }
+    auto textAt = [&](const char* s, float size, float y, ImU32 col) {
+        ImVec2 ts = font->CalcTextSizeA(size, 100000.0f, 0.0f, s);
+        float x = left ? cx : cx - ts.x * 0.5f;
+        dl->AddText(font, size, ImVec2(x, y), col, s);
+    };
+    if (kind == 3 && under) textAt(under, small, cy - small * 1.3f, IM_COL32(180, 180, 180, 255));
+    textAt(main, big, cy - big * 0.5f, IM_COL32(245, 245, 245, 255));
+    if (kind != 3 && under) textAt(under, small, cy + big * 0.45f, IM_COL32(190, 190, 190, 255));
+    dl->PopClipRect();
+    dl->AddRect(p0, p1, IM_COL32(78, 82, 96, 255), 2.0f);
+}
+
 static void DrawTransitionCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, const char* id) {
     if (!dl || !id) return;
     float span = 3.0f;
@@ -6814,6 +7041,158 @@ void DrawPreviewSubs(ImVec2 pic0, ImVec2 pic1) {
     glDisable(GL_SCISSOR_TEST);
 }
 
+static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
+    titleHit = ImVec4(0, 0, 0, 0);
+    if (pic1.x - pic0.x < 20.0f || pic1.y - pic0.y < 20.0f) return;
+    bool any = false;
+    for (const auto& card : titles) {
+        if (currentTime < card.start || currentTime >= card.start + card.duration) continue;
+        if (!card.text.empty() || !card.sub.empty()) { any = true; break; }
+    }
+    if (!any) return;
+    ImFont* font = subtitleFont ? subtitleFont : ImGui::GetFont();
+    if (!font) return;
+    ImGuiIO& io = ImGui::GetIO();
+    if (pglUseProgram) pglUseProgram(0);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (previewFrameValid) {
+        glEnable(GL_SCISSOR_TEST);
+        float sx0 = std::max(0.0f, previewFrameMin.x);
+        float sy0 = std::max(0.0f, previewFrameMin.y);
+        float sx1 = std::min(io.DisplaySize.x, previewFrameMax.x);
+        float sy1 = std::min(io.DisplaySize.y, previewFrameMax.y);
+        glScissor((int)sx0, (int)(io.DisplaySize.y - sy1), std::max(1, (int)(sx1 - sx0)), std::max(1, (int)(sy1 - sy0)));
+    }
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(0, io.DisplaySize.x, io.DisplaySize.y, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    float fh = pic1.y - pic0.y;
+    float fw = pic1.x - pic0.x;
+    for (int i = 0; i < (int)titles.size(); i++) {
+        const TitleCard& card = titles[i];
+        if (card.text.empty() && card.sub.empty()) continue;
+        if (currentTime < card.start || currentTime >= card.start + card.duration) continue;
+        TitlePlace place = TitlePlaceOf(card.kind, fh);
+        std::string main = HasHebrew(card.text) ? ReverseUtf8(card.text) : card.text;
+        std::string under = HasHebrew(card.sub) ? ReverseUtf8(card.sub) : card.sub;
+        float lineH = place.size * 1.12f;
+        float subH = place.subSize * 1.12f;
+        float block = 0;
+        if (!main.empty()) block += lineH;
+        if (!under.empty()) block += subH;
+        if (block < 1.0f) continue;
+        float ax = pic0.x + card.x * fw;
+        float ay = pic0.y + card.y * fh;
+        float y = ay - block * 0.5f;
+        float widest = 0;
+        if (!main.empty()) widest = std::max(widest, TextWidth(font, place.size, main));
+        if (!under.empty()) widest = std::max(widest, TextWidth(font, place.subSize, under));
+        float left = place.align == 1 ? ax : ax - widest * 0.5f;
+        if (place.bar) {
+            glDisable(GL_TEXTURE_2D);
+            glColor4f(0.03f, 0.04f, 0.05f, 0.72f);
+            float x0 = left - place.size * 0.45f;
+            float x1 = left + widest + place.size * 0.45f;
+            if (place.align == 0) {
+                x0 = ax - widest * 0.5f - place.size * 0.55f;
+                x1 = ax + widest * 0.5f + place.size * 0.55f;
+            }
+            float y0 = y - place.size * 0.18f;
+            float y1 = y + block + place.size * 0.12f;
+            glBegin(GL_QUADS);
+            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+            glEnd();
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
+        }
+        auto one = [&](const std::string& s, float sz, float yy) {
+            if (s.empty()) return;
+            float w = TextWidth(font, sz, s);
+            float x = place.align == 1 ? left : ax - w * 0.5f;
+            float edge = std::max(1.0f, sz * 0.05f);
+            glColor3f(0, 0, 0);
+            glBegin(GL_QUADS);
+            for (int k = 0; k < 8; k++) {
+                float ang = (float)k * 6.2831853f / 8.0f;
+                DrawLineGL(font, sz, x + std::cos(ang) * edge, yy + std::sin(ang) * edge, s);
+            }
+            glEnd();
+            glColor3f(0.96f, 0.96f, 0.96f);
+            glBegin(GL_QUADS);
+            DrawLineGL(font, sz, x, yy, s);
+            glEnd();
+        };
+        float top = y;
+        if (place.subAbove) {
+            one(under, place.subSize, y);
+            if (!under.empty()) y += subH;
+            one(main, place.size, y);
+        } else {
+            one(main, place.size, y);
+            if (!main.empty()) y += lineH;
+            one(under, place.subSize, y);
+        }
+        if (i == selectedTitle) {
+            float x0 = left - 8.0f;
+            float x1 = left + widest + 8.0f;
+            float y0 = top - 6.0f;
+            float y1 = top + block + 6.0f;
+            titleHit = ImVec4(x0, y0, x1, y1);
+            glDisable(GL_TEXTURE_2D);
+            glColor3f(1, 1, 1);
+            glLineWidth(1.5f);
+            glBegin(GL_LINE_LOOP);
+            glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+            glEnd();
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
+        }
+    }
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glColor3f(1, 1, 1);
+    glDisable(GL_BLEND);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_SCISSOR_TEST);
+}
+
+static void UpdateTitlePlace() {
+    if (selectedTitle < 0 || selectedTitle >= (int)titles.size() || !previewFrameValid) {
+        if (!ImGui::IsMouseDown(0)) titlePosDrag = false;
+        return;
+    }
+    TitleCard& card = titles[selectedTitle];
+    ImVec2 m = ImGui::GetMousePos();
+    if (titlePosDrag && ImGui::IsMouseDown(0)) {
+        float fw = std::max(1.0f, previewFrameMax.x - previewFrameMin.x);
+        float fh = std::max(1.0f, previewFrameMax.y - previewFrameMin.y);
+        float nx = (m.x - previewFrameMin.x) / fw;
+        float ny = (m.y - previewFrameMin.y) / fh;
+        if (nx < 0.04f) nx = 0.04f;
+        if (nx > 0.96f) nx = 0.96f;
+        if (ny < 0.04f) ny = 0.04f;
+        if (ny > 0.96f) ny = 0.96f;
+        card.x = nx;
+        card.y = ny;
+    } else if (!ImGui::IsMouseDown(0)) {
+        titlePosDrag = false;
+    } else if (ImGui::IsMouseClicked(0) && !ImGui::GetIO().WantTextInput && RectHit(titleHit, m)) {
+        titlePosDrag = true;
+    }
+}
+
 float SnapTime(int ignore, float proposed) {
     if (proposed < 0) proposed = 0;
     if (!snapEnabled) return proposed;
@@ -6921,6 +7300,7 @@ static void PushAfter(float at, float delta, float floorT) {
     };
     for (Clip& c : clips) shift(c.startTime);
     for (Subtitle& s : subs) shift(s.start);
+    for (TitleCard& t : titles) shift(t.start);
     for (BusSegment& b : bus) shift(b.start);
     for (OverlayFx& o : gOverlays) shift(o.start);
 }
@@ -7006,6 +7386,7 @@ void AddBusSegment(float start, float dur) {
     subSelection.clear();
     mediaSel.clear();
     gOverlaySel = -1;
+    selectedTitle = -1;
 }
 
 void CopyBusGrade() {
@@ -7047,6 +7428,7 @@ bool TimelinePointerBusy() {
     if (gsPanelHolds || (gsPanelOpen && inside(gsPanelRect))) return true;
     if (xformHolds || (xformOpen && inside(xformRect))) return true;
     if (subPanelHolds || (subEditorOpen && inside(subPanelRect)) || (subStyleOpen && inside(subStyleRect))) return true;
+    if (titlePanelHolds || (titleEditorOpen && inside(titlePanelRect))) return true;
     if (mediaPanelOpen && inside(mediaPanelRect)) return true;
     if (audioPanelOpen && inside(audioPanelRect)) return true;
     if (floatMediaOpen && inside(floatMediaRect)) return true;
@@ -7080,6 +7462,8 @@ static void ClearTimelineDrags() {
     trimmingOv = -1;
     draggingSub = -1;
     trimmingSub = -1;
+    draggingTitle = -1;
+    trimmingTitle = -1;
     draggingPlayhead = false;
     ovDragMode = 0;
     ovDragIndex = -1;
@@ -7154,7 +7538,8 @@ static bool PanelUnderPointer(bool& keepOv, bool& keepGs) {
     if (!strcmp(n, "Overlay")) { keepOv = true; return true; }
     if (!strcmp(n, "Transform") || !strcmp(n, "Green screen")) { keepGs = true; return true; }
     if (!strcmp(n, "Bus grade") || !strcmp(n, "Subtitle") || !strcmp(n, "Subtitle style")
-        || !strcmp(n, "Audio Effects") || !strcmp(n, "Clip color") || !strcmp(n, "Library clip"))
+        || !strcmp(n, "Audio Effects") || !strcmp(n, "Clip color") || !strcmp(n, "Library clip")
+        || !strcmp(n, "Title"))
         return true;
     return false;
 }
@@ -7217,12 +7602,14 @@ static void UnselectAll() {
     selectedBus = -1;
     mediaSel.clear();
     gOverlaySel = -1;
+    selectedTitle = -1;
 }
 
 static int SelectedObjectCount() {
     int n = (int)selection.size() + (int)subSelection.size() + (int)mediaSel.size();
     if (selectedBus >= 0) n++;
     if (gOverlaySel >= 0) n++;
+    if (selectedTitle >= 0) n++;
     return n;
 }
 
@@ -7236,6 +7623,7 @@ static void ClearLaneRivals() {
     selectedBus = -1;
     mediaSel.clear();
     gOverlaySel = -1;
+    selectedTitle = -1;
 }
 
 static void FocusOverlay(int i) {
@@ -7247,6 +7635,7 @@ static void FocusOverlay(int i) {
     selectedSub = -1;
     subSelection.clear();
     mediaSel.clear();
+    selectedTitle = -1;
 }
 
 static void DeleteOverlayIndex(int id) {
@@ -7274,6 +7663,7 @@ void SelectOnly(int i) {
     selectedSub = -1;
     subSelection.clear();
     gOverlaySel = -1;
+    selectedTitle = -1;
 }
 
 void ToggleSelect(int i) {
@@ -7286,6 +7676,7 @@ void ToggleSelect(int i) {
     subSelection.clear();
     mediaSel.clear();
     gOverlaySel = -1;
+    selectedTitle = -1;
 }
 
 static bool ScreenHit(ImVec2 a, ImVec2 b, ImVec2 c0, ImVec2 c1) {
@@ -8856,11 +9247,15 @@ void ClearProject() {
     clips.clear();
     bus.clear();
     subs.clear();
+    titles.clear();
     asrOn = false;
     AsrClose();
     selectedClip = -1;
     selectedBus = -1;
     selectedSub = -1;
+    selectedTitle = -1;
+    titleEditorOpen = false;
+    titleEditId = -1;
     subSelection.clear();
     marqueeLive = false;
     marqueeKind = 0;
@@ -9076,6 +9471,13 @@ bool SaveProject(const std::string& path) {
         for (char& ch : t) if (ch == '\n' || ch == '\r') ch = ' ';
         fprintf(f, "U %.4f %.4f %s\n", s.start, s.duration, t.c_str());
     }
+    for (const auto& card : titles) {
+        std::string a = card.text;
+        std::string b = card.sub;
+        for (char& ch : a) if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+        for (char& ch : b) if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+        fprintf(f, "T %d %.4f %.4f %.4f %.4f %s\t%s\n", card.kind, card.start, card.duration, card.x, card.y, a.c_str(), b.c_str());
+    }
     fclose(f);
     return true;
 }
@@ -9090,6 +9492,7 @@ struct EditSnap {
     std::vector<Clip> clips;
     std::vector<BusSegment> bus;
     std::vector<Subtitle> subs;
+    std::vector<TitleCard> titles;
     SubStyle style;
     std::vector<OverlayFx> overlays;
     int aspect = 0;
@@ -9153,6 +9556,7 @@ static EditSnap CaptureEdit() {
     e.style = subStyle;
     e.bus = bus;
     e.subs = subs;
+    e.titles = titles;
     e.overlays = gOverlays;
     for (const auto& m : media) {
         EditSnap::M x;
@@ -9200,6 +9604,10 @@ static std::string EditSignature(const EditSnap& e) {
       << e.style.bgAlpha << '\t' << e.style.fontScale << '\n';
     o << e.subs.size() << '\n';
     for (const auto& s : e.subs) o << s.start << '\t' << s.duration << '\t' << s.text << '\n';
+    o << e.titles.size() << '\n';
+    for (const auto& card : e.titles)
+        o << card.kind << '\t' << card.start << '\t' << card.duration << '\t' << card.x << '\t' << card.y << '\t'
+          << card.text << '\t' << card.sub << '\n';
     o << e.overlays.size() << '\n';
     for (const auto& fx : e.overlays) {
         o << fx.kind << '\t' << fx.start << '\t' << fx.duration << '\t' << fx.x << '\t' << fx.y << '\t'
@@ -9292,6 +9700,7 @@ static void ApplyEdit(const EditSnap& e) {
     for (const auto& c : e.clips) clips.push_back(ClipWithoutFx(c));
     bus = e.bus;
     subs = e.subs;
+    titles = e.titles;
     subStyle = e.style;
     gOverlays = e.overlays;
     exAspect = e.aspect;
@@ -9309,6 +9718,11 @@ static void ApplyEdit(const EditSnap& e) {
     if (selectedBus >= (int)bus.size()) selectedBus = -1;
     if (contextBus >= (int)bus.size()) contextBus = -1;
     if (selectedSub >= (int)subs.size()) selectedSub = -1;
+    if (selectedTitle < 0 || selectedTitle >= (int)titles.size()) {
+        selectedTitle = -1;
+        titleEditorOpen = false;
+        titleEditId = -1;
+    }
     subSelection.erase(std::remove_if(subSelection.begin(), subSelection.end(), [](int i) { return i < 0 || i >= (int)subs.size(); }), subSelection.end());
     if (editingSub < 0 || editingSub >= (int)subs.size()) {
         editingSub = -1;
@@ -9641,6 +10055,32 @@ bool LoadProject(const std::string& path) {
                 s.text = rest;
                 TrimLine(s.text);
                 subs.push_back(s);
+            }
+        } else if (line[0] == 'T' && line[1] == ' ') {
+            int kind = 0;
+            float st = 0, dur = 4, x = 0.5f, y = 0.5f;
+            char* rest = line + 2;
+            if (sscanf(rest, "%d %f %f %f %f", &kind, &st, &dur, &x, &y) == 5) {
+                for (int n = 0; n < 5; n++) {
+                    while (*rest && *rest != ' ') rest++;
+                    if (*rest) rest++;
+                }
+                std::string body = rest;
+                TrimLine(body);
+                TitleCard card;
+                card.kind = kind < 0 ? 0 : (kind > 7 ? 7 : kind);
+                card.start = st < 0 ? 0 : st;
+                card.duration = dur < 0.2f ? 0.2f : dur;
+                card.x = x < 0.02f ? 0.02f : (x > 0.98f ? 0.98f : x);
+                card.y = y < 0.02f ? 0.02f : (y > 0.98f ? 0.98f : y);
+                size_t tab = body.find('\t');
+                if (tab == std::string::npos) card.text = body;
+                else {
+                    card.text = body.substr(0, tab);
+                    card.sub = body.substr(tab + 1);
+                    TrimLine(card.sub);
+                }
+                titles.push_back(card);
             }
         }
     }
@@ -10132,6 +10572,14 @@ int main(int argc, char* argv[]) {
                         trimmingBus = -1;
                     } else if (!mediaSel.empty()) {
                         DeleteSelectedMedia();
+                    } else if (!clipsOn && !subsOn && selectedTitle >= 0 && selectedTitle < (int)titles.size()) {
+                        titles.erase(titles.begin() + selectedTitle);
+                        selectedTitle = -1;
+                        titleEditorOpen = false;
+                        titleEditId = -1;
+                        draggingTitle = -1;
+                        trimmingTitle = -1;
+                        titlePosDrag = false;
                     } else if (!clipsOn && !subsOn && gOverlaySel >= 0 && gOverlaySel < (int)gOverlays.size()) {
                         DeleteOverlayIndex(gOverlaySel);
                     } else if (clipsOn || subsOn) {
@@ -10283,7 +10731,7 @@ int main(int argc, char* argv[]) {
         }
 
         float availY = ImGui::GetContentRegionAvail().y;
-        float tlH = 26.0f + 58.0f + 42.0f * (1.0f + (float)gExtraFx) + 120.0f * (1.0f + (float)gExtraGs) + 42.0f + 120.0f * (6.0f + (float)gExtraAudio) + 72.0f;
+        float tlH = 26.0f + 58.0f + 42.0f * (1.0f + (float)gExtraFx) + 120.0f * (1.0f + (float)gExtraGs) + 42.0f + 42.0f + 120.0f * (6.0f + (float)gExtraAudio) + 72.0f;
         if (tlH > availY * 0.50f) tlH = availY * 0.50f;
         float topH = availY - tlH - 4.0f;
         if (topH < 220.0f) topH = 220.0f;
@@ -10331,6 +10779,8 @@ int main(int argc, char* argv[]) {
                 selectedSub = -1;
                 subSelection.clear();
                 gOverlaySel = -1;
+                selectedTitle = -1;
+                titleEditorOpen = false;
                 if (ImGui::GetIO().KeyShift) {
                     auto it = std::find(mediaSel.begin(), mediaSel.end(), i);
                     if (it == mediaSel.end()) mediaSel.push_back(i);
@@ -10348,6 +10798,8 @@ int main(int argc, char* argv[]) {
                 selectedSub = -1;
                 subSelection.clear();
                 gOverlaySel = -1;
+                selectedTitle = -1;
+                titleEditorOpen = false;
                 mediaSel.clear();
                 mediaSel.push_back(i);
                 floatMedia = i;
@@ -10497,6 +10949,32 @@ int main(int argc, char* argv[]) {
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Titles")) {
+            ImGui::TextDisabled("Drag onto the TEXT lane");
+            ImGui::BeginChild("libtitles", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+            float gap = 6.0f;
+            float cellW = std::max(70.0f, (ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f);
+            float thumbH = cellW * 9.0f / 16.0f;
+            for (int i = 0; i < 8; i++) {
+                if (i % 3 != 0) ImGui::SameLine(0, gap);
+                ImGui::PushID(9100 + i);
+                ImGui::BeginGroup();
+                ImGui::InvisibleButton("##titlecard", ImVec2(cellW, thumbH));
+                DrawTitleCard(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), i);
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cellW);
+                ImGui::TextUnformatted(TitleKindName(i));
+                ImGui::PopTextWrapPos();
+                ImGui::EndGroup();
+                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+                    ImGui::SetDragDropPayload("TITLE", &i, sizeof(int));
+                    ImGui::TextUnformatted(TitleKindName(i));
+                    ImGui::EndDragDropSource();
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
         }
         ImGui::EndChild();
@@ -10635,6 +11113,7 @@ int main(int argc, char* argv[]) {
             for (const auto& c : clips) contentEnd = std::max(contentEnd, c.startTime + c.duration);
             for (const auto& b : bus) contentEnd = std::max(contentEnd, b.start + b.duration);
             for (const auto& s : subs) contentEnd = std::max(contentEnd, s.start + s.duration);
+            for (const auto& card : titles) contentEnd = std::max(contentEnd, card.start + card.duration);
             for (const auto& o : gOverlays) contentEnd = std::max(contentEnd, o.start + o.duration);
             float span = contentEnd * 1.20f;
             float viewW = tlViewW - 62.0f;
@@ -10676,6 +11155,8 @@ int main(int argc, char* argv[]) {
             tlSeconds = std::max(tlSeconds, b.start + b.duration + 30.0f);
         for (const auto& s : subs)
             tlSeconds = std::max(tlSeconds, s.start + s.duration + 30.0f);
+        for (const auto& card : titles)
+            tlSeconds = std::max(tlSeconds, card.start + card.duration + 30.0f);
         for (const auto& o : gOverlays)
             tlSeconds = std::max(tlSeconds, o.start + o.duration + 30.0f);
         {
@@ -10683,6 +11164,7 @@ int main(int argc, char* argv[]) {
             for (const auto& c : clips) contentEnd = std::max(contentEnd, c.startTime + c.duration);
             for (const auto& b : bus) contentEnd = std::max(contentEnd, b.start + b.duration);
             for (const auto& s : subs) contentEnd = std::max(contentEnd, s.start + s.duration);
+            for (const auto& card : titles) contentEnd = std::max(contentEnd, card.start + card.duration);
             for (const auto& o : gOverlays) contentEnd = std::max(contentEnd, o.start + o.duration);
             if (contentEnd > 0.5f) tlSeconds = std::max(tlSeconds, contentEnd * 1.20f);
         }
@@ -10998,6 +11480,67 @@ int main(int argc, char* argv[]) {
         ImGui::EndChild();
         ImGui::PopID();
         }
+
+        ImGui::BeginChild("textlane", ImVec2(timeW + 90.0f, laneH), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        ImGui::TextUnformatted("TEXT");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Titles");
+        ImGui::SameLine(46.0f);
+        ImVec2 textStart = ImGui::GetCursorScreenPos();
+        titlesOriginX = textStart.x;
+        ImGui::InvisibleButton("textzone", ImVec2(std::max(10.0f, ImGui::GetContentRegionAvail().x), laneH - 4));
+        bool textZoneClick = ImGui::IsItemClicked(0) && !TimelinePointerBusy();
+        bool ateTitle = false;
+        if (ImGui::BeginDragDropTarget()) {
+            const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("TITLE");
+            if (payload && payload->DataSize == (int)sizeof(int)) {
+                int kind = *(const int*)payload->Data;
+                if (kind < 0) kind = 0;
+                if (kind > 7) kind = 7;
+                TitleCard card;
+                card.kind = kind;
+                TitleDefaults(card);
+                float localX = ImGui::GetMousePos().x - textStart.x;
+                card.start = SnapTime(-1, localX / pixelsPerSecond);
+                if (card.start < 0) card.start = 0;
+                titles.push_back(card);
+                UnselectAll();
+                selectedTitle = (int)titles.size() - 1;
+                titleEditorOpen = true;
+                titleEditId = -1;
+                openedPanelThisFrame = true;
+            }
+            ImGui::EndDragDropTarget();
+        }
+        {
+            ImDrawList* xdl = ImGui::GetWindowDrawList();
+            for (int i = 0; i < (int)titles.size(); i++) {
+                float x = textStart.x + titles[i].start * pixelsPerSecond;
+                float w = std::max(28.0f, titles[i].duration * pixelsPerSecond);
+                ImVec2 cp0(x, textStart.y);
+                ImVec2 cp1(x + w, textStart.y + laneH - 8);
+                xdl->AddRectFilled(cp0, cp1, IM_COL32(36, 78, 128, 235), 3.0f);
+                if (i == selectedTitle)
+                    xdl->AddRect(cp0, cp1, IM_COL32(210, 230, 255, 255), 3.0f, 0, 2.0f);
+                std::string label = titles[i].text.empty() ? TitleKindName(titles[i].kind) : titles[i].text.substr(0, 22);
+                if (HasHebrew(label)) label = ReverseUtf8(label);
+                xdl->AddText(ImVec2(cp0.x + 6, cp0.y + 4), IM_COL32(240, 246, 255, 240), label.c_str());
+                if (!ImGui::IsMouseHoveringRect(cp0, cp1) || TimelinePointerBusy()) continue;
+                ateTitle = true;
+                ImVec2 mouse = ImGui::GetMousePos();
+                if (mouse.x < cp0.x + 8 || mouse.x > cp1.x - 8) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                if (ImGui::IsMouseClicked(0)) {
+                    UnselectAll();
+                    selectedTitle = i;
+                    titleEditorOpen = true;
+                    openedPanelThisFrame = true;
+                    if (mouse.x < cp0.x + 8) { trimmingTitle = i; trimTitleSide = 0; draggingTitle = -1; }
+                    else if (mouse.x > cp1.x - 8) { trimmingTitle = i; trimTitleSide = 1; draggingTitle = -1; }
+                    else { draggingTitle = i; titleDragOff = mouse.x - cp0.x; trimmingTitle = -1; }
+                }
+            }
+        }
+        if (textZoneClick && !ateTitle && !marqueeLive) UnselectIfMany();
+        ImGui::EndChild();
 
         ImGui::BeginChild("subslane", ImVec2(timeW + 90.0f, laneH), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::TextUnformatted("SUBS");
@@ -11668,6 +12211,32 @@ int main(int argc, char* argv[]) {
                 else ApplyGroupDelta(ns - groupAnchor);
             } else { draggingSub = -1; ClearGroupDrag(); }
         }
+        if (trimmingTitle >= 0 && trimmingTitle < (int)titles.size()) {
+            if (ImGui::IsMouseDown(0) && !TimelinePointerBusy()) {
+                float mx = (ImGui::GetMousePos().x - titlesOriginX) / pixelsPerSecond;
+                TitleCard& card = titles[trimmingTitle];
+                if (trimTitleSide == 1) {
+                    float nd = SnapTime(-1, mx) - card.start;
+                    if (nd < 0.3f) nd = 0.3f;
+                    card.duration = nd;
+                } else {
+                    float end = card.start + card.duration;
+                    float ns = SnapTime(-1, mx);
+                    if (ns < 0) ns = 0;
+                    if (ns > end - 0.3f) ns = end - 0.3f;
+                    card.duration = end - ns;
+                    card.start = ns;
+                }
+            } else trimmingTitle = -1;
+        }
+        if (draggingTitle >= 0 && draggingTitle < (int)titles.size() && trimmingTitle < 0) {
+            if (ImGui::IsMouseDown(0) && !TimelinePointerBusy()) {
+                float ns = (ImGui::GetMousePos().x - titleDragOff - titlesOriginX) / pixelsPerSecond;
+                ns = SnapTime(-1, ns);
+                if (ns < 0) ns = 0;
+                titles[draggingTitle].start = ns;
+            } else draggingTitle = -1;
+        }
 
         float phX = trackPositions[0].x + currentTime * pixelsPerSecond;
         ImVec2 tlMin = ImGui::GetWindowPos();
@@ -12211,6 +12780,36 @@ int main(int argc, char* argv[]) {
                 SplitLongSubs();
             }
         }
+        titlePanelHolds = false;
+        if (titleEditorOpen && selectedTitle >= 0 && selectedTitle < (int)titles.size()) {
+            PlacePanel(0.0f);
+            bool open = true;
+            if (ClickOutsidePanels()) open = false;
+            if (ImGui::Begin("Title", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
+                TitleCard& card = titles[selectedTitle];
+                if (titleEditId != selectedTitle) {
+                    LoadTitleField(0, card.text);
+                    LoadTitleField(1, card.sub);
+                    titleEditId = selectedTitle;
+                }
+                ImGui::TextUnformatted(TitleKindName(card.kind));
+                ImGui::TextDisabled("Drag the words in the preview to place them.");
+                ImGui::SetNextItemWidth(320);
+                ImGui::InputText("Line##title1", titleBuf[0], sizeof(titleBuf[0]), ImGuiInputTextFlags_CallbackAlways, TitleInputCallback, (void*)(intptr_t)0);
+                ImGui::SetNextItemWidth(320);
+                ImGui::InputText("Line##title2", titleBuf[1], sizeof(titleBuf[1]), ImGuiInputTextFlags_CallbackAlways, TitleInputCallback, (void*)(intptr_t)1);
+                std::string a = titleBuf[0];
+                std::string b = titleBuf[1];
+                card.text = HasHebrew(a) ? ReverseUtf8(a) : a;
+                card.sub = HasHebrew(b) ? ReverseUtf8(b) : b;
+                ImVec2 w0 = ImGui::GetWindowPos();
+                titlePanelRect = ImVec4(w0.x, w0.y, w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
+                titlePanelHolds = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
+                    || (ImGui::IsWindowFocused() && ImGui::IsAnyItemActive());
+            }
+            ImGui::End();
+            if (!open) titleEditorOpen = false;
+        }
         if (subStyleOpen) {
             PlacePanel(390.0f);
             bool open = true;
@@ -12570,6 +13169,7 @@ int main(int argc, char* argv[]) {
             }
         }
         DrawPreviewSubs(view0, view1);
+        DrawPreviewTitles(view0, view1);
         if (previewFrameValid) {
             if (pglUseProgram) pglUseProgram(0);
             glDisable(GL_TEXTURE_2D);
@@ -12624,6 +13224,7 @@ int main(int argc, char* argv[]) {
             blitPreview();
         }
 #endif
+        UpdateTitlePlace();
         if (undoRequest > 0) PerformUndo();
         else UndoTick();
         SDL_GL_SwapWindow(window);

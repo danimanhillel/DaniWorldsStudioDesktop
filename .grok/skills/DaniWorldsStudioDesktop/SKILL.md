@@ -195,9 +195,9 @@ In order, they asked for and accepted:
     writes optional line `N a b c d` for kinds 26, 27, and 28. Old projects
     omit it. The library grid shows Defocus, then Sharpen, then 26 and 27, then 19–25, then Zoom
     In / Zoom Out, then the older effects. The Media / Effects /
-    Solids / Transitions / Animation tab bar does not scroll
+    Solids / Transitions / Animation / Titles tab bar does not scroll
     (`FittingPolicyResizeDown`). Each tab's cards sit in
-    their own child (`libmedia`, `libfx`, `libsolids`, `libtrans`, `libanim`). The Animation tab is the catalog only: Drop, Slide, and Bounce play on the card. They do not apply to a clip yet. The timeline ruler stays pinned.
+    their own child (`libmedia`, `libfx`, `libsolids`, `libtrans`, `libanim`, `libtitles`). The Animation tab is the catalog only: Drop, Slide, and Bounce play on the card. They do not apply to a clip yet. The Titles tab is separate from subtitles. Drag a card onto the TEXT lane (`TITLE` payload, kind 0–7). Kinds, in order, are Center, Upper, Lower, Credits, Side, Corner, Bar, Closing. Do not rename or reorder them. A title is not a subtitle and not an overlay. The lane is above SUBS. Drag the bar to move it in time, drag an edge to trim. Click opens the Title panel (two lines). Drag the words in the preview to place them (`x` and `y`, 0–1). Delete removes the selected title. Projects store `T kind start dur x y text<tab>sub`. Old projects have no `T` lines. Undo stores the titles with the rest of the edit. Preview and export both draw them. Export draws titles even when burned subtitles are off. The timeline ruler stays pinned.
     Vertical scroll is only `tlbody` (the channels). Horizontal scroll is
     that same body; the ruler copies it with `SetNextWindowScroll`. Do not
     put the ruler back inside the vertical scroller. Time 0 is the same
@@ -336,7 +336,7 @@ is dragged.
 - Child windows are named `Editor/...`, so `ForeignName` is **false** for them.
   `TimelinePointerBusy` skips child windows and does not treat `Editor*` as foreign.
 - `PanelUnderPointer` is exactly: Transform, Green screen, Overlay, Bus grade,
-  Subtitle, Subtitle style, Audio Effects, Clip color, Library clip.
+  Subtitle, Subtitle style, Audio Effects, Clip color, Library clip, Title.
   **Do not** add menu popups to that list.
 - The preview FRAME scissor is static. Do not let a floating panel change it. The exception is the large preview. A button under the monitor (four corner arrows, left of the playback row) opens it. A full-screen dim sits behind a window inset about 10% on each side. The dim does not take mouse input. The picture window is focused every frame so its buttons and scrubber get the click; do not put `NoBringToFrontOnFocus` back on it. That window's picture rect replaces the scissor until it closes. The playback buttons and the timeline scrubber sit under the picture, outside that rect. A **Close** button is at the top right. Escape closes only this window; it must not quit the app. A click outside the window also closes it. `RenderFloatingOnTop` skips `##previewdim` and `##previewstage`. After the other panels are repainted, those two windows are drawn again and the picture is blitted a second time, or the black fill covers the video. `previewScrub` moves the playhead, not `draggingPlayhead`. Do not use `ImGuiCond_Always` or `SetNextWindowFocus` on the other panels. The large preview is positioned every frame because it tracks the window size.
 - `PlacePanel` positions with `ImGuiCond_Appearing` only. Do not use
@@ -521,7 +521,7 @@ Moving an existing clip does **not**.
 
 - The new clip sits at the **end of the left clip** (`at = endL`).
 - The next clip on that channel sticks flush to the inserted clip.
-- Everything else with `start >= at - 0.001` (video, audio, subs, GS, BUS,
+- Everything else with `start >= at - 0.001` (video, audio, subs, titles, GS, BUS,
   overlays) moves by the **same** delta
   `(at + dur) - rightStart`, with `dur = max(0.05, duration)`.
 - If they were already touching, delta equals duration (old behavior).
