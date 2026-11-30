@@ -11988,6 +11988,29 @@ static void DrawClipBody(ImDrawList* dl, ImVec2 cp0, ImVec2 cp1, const Clip& c) 
     }
 }
 
+static bool FontFileSafe(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+    unsigned char hdr[12];
+    if (fread(hdr, 1, 12, f) != 12) { fclose(f); return false; }
+    bool ttf = (hdr[0] == 0x00 && hdr[1] == 0x01 && hdr[2] == 0x00 && hdr[3] == 0x00)
+        || (hdr[0] == 't' && hdr[1] == 'r' && hdr[2] == 'u' && hdr[3] == 'e');
+    if (!ttf) { fclose(f); return false; }
+    int ntab = ((int)hdr[4] << 8) | (int)hdr[5];
+    if (ntab < 1 || ntab > 64) { fclose(f); return false; }
+    bool glyf = false;
+    bool bad = false;
+    for (int i = 0; i < ntab; i++) {
+        unsigned char rec[16];
+        if (fread(rec, 1, 16, f) != 16) { bad = true; break; }
+        if (rec[0] == 'f' && rec[1] == 'v' && rec[2] == 'a' && rec[3] == 'r') bad = true;
+        if (rec[0] == 'C' && rec[1] == 'F' && rec[2] == 'F') bad = true;
+        if (rec[0] == 'g' && rec[1] == 'l' && rec[2] == 'y' && rec[3] == 'f') glyf = true;
+    }
+    fclose(f);
+    return glyf && !bad;
+}
+
 #ifdef _MSC_VER
 #pragma optimize("", off)
 #endif
@@ -12031,9 +12054,12 @@ int main(int argc, char* argv[]) {
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigWindowsMoveFromTitleBarOnly = true;
+    io.Fonts->TexDesiredWidth = 8192;
+    io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
     ImGui::StyleColorsDark();
     {
         static const ImWchar ranges[] = { 0x0020, 0x00FF, 0x0590, 0x05FF, 0 };
+        static const ImWchar latinRanges[] = { 0x0020, 0x00FF, 0 };
         ImFontConfig uiCfg;
         uiCfg.OversampleH = 2;
         uiCfg.OversampleV = 2;
@@ -12051,9 +12077,10 @@ int main(int argc, char* argv[]) {
         lookCfg.OversampleH = 2;
         lookCfg.OversampleV = 2;
         lookCfg.PixelSnapH = false;
-        auto addFace = [&](const char* const* paths, int count) -> ImFont* {
+        auto addFace = [&](const char* const* paths, int count, const ImWchar* glyphs) -> ImFont* {
             for (int i = 0; i < count; i++) {
-                ImFont* got = io.Fonts->AddFontFromFileTTF(paths[i], 128.0f, &lookCfg, ranges);
+                if (!FontFileSafe(paths[i])) continue;
+                ImFont* got = io.Fonts->AddFontFromFileTTF(paths[i], 128.0f, &lookCfg, glyphs);
                 if (got) return got;
             }
             return nullptr;
@@ -12097,13 +12124,13 @@ int main(int argc, char* argv[]) {
             "C:\\Windows\\Fonts\\gisha.ttf",
             "C:\\Windows\\Fonts\\david.ttf"
         };
-        titleSerif = addFace(serifList, 4);
-        titleBold = addFace(boldList, 4);
-        titleSans = addFace(sansList, 3);
-        titleScript = addFace(scriptList, 5);
-        titleSerifHe = addFace(serifHeList, 3);
-        titleBoldHe = addFace(boldHeList, 3);
-        titleScriptHe = addFace(scriptHeList, 3);
+        titleSerif = addFace(serifList, 4, ranges);
+        titleBold = addFace(boldList, 4, ranges);
+        titleSans = addFace(sansList, 3, ranges);
+        titleScript = addFace(scriptList, 5, ranges);
+        titleSerifHe = addFace(serifHeList, 3, ranges);
+        titleBoldHe = addFace(boldHeList, 3, ranges);
+        titleScriptHe = addFace(scriptHeList, 3, ranges);
         const char* impactList[] = { "C:\\Windows\\Fonts\\impact.ttf" };
         const char* blackList[] = {
             "C:\\Windows\\Fonts\\ariblk.ttf",
@@ -12134,7 +12161,6 @@ int main(int argc, char* argv[]) {
             "C:\\Windows\\Fonts\\corbel.ttf"
         };
         const char* futureList[] = {
-            "C:\\Windows\\Fonts\\bahnschrift.ttf",
             "C:\\Windows\\Fonts\\frahv.ttf",
             "C:\\Windows\\Fonts\\framd.ttf",
             "C:\\Windows\\Fonts\\tahomabd.ttf"
@@ -12148,16 +12174,16 @@ int main(int argc, char* argv[]) {
             "C:\\Windows\\Fonts\\lucon.ttf",
             "C:\\Windows\\Fonts\\courbd.ttf"
         };
-        titleMore[0] = addFace(impactList, 1);
-        titleMore[1] = addFace(blackList, 2);
-        titleMore[2] = addFace(monoList, 4);
-        titleMore[3] = addFace(markerList, 2);
-        titleMore[4] = addFace(comicList, 3);
-        titleMore[5] = addFace(printList, 2);
-        titleMore[6] = addFace(thinList, 3);
-        titleMore[7] = addFace(futureList, 4);
-        titleMore[8] = addFace(roundList, 2);
-        titleMore[9] = addFace(consoleList, 3);
+        titleMore[0] = addFace(impactList, 1, latinRanges);
+        titleMore[1] = addFace(blackList, 2, latinRanges);
+        titleMore[2] = addFace(monoList, 4, latinRanges);
+        titleMore[3] = addFace(markerList, 2, latinRanges);
+        titleMore[4] = addFace(comicList, 3, latinRanges);
+        titleMore[5] = addFace(printList, 2, latinRanges);
+        titleMore[6] = addFace(thinList, 3, latinRanges);
+        titleMore[7] = addFace(futureList, 3, latinRanges);
+        titleMore[8] = addFace(roundList, 2, latinRanges);
+        titleMore[9] = addFace(consoleList, 3, latinRanges);
     }
     ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
     ImGui_ImplOpenGL3_Init("#version 130");
