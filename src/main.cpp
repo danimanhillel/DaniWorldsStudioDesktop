@@ -129,6 +129,8 @@ struct Clip {
     float gsRot = 0.0f;
     float gsOpacity = 1.0f;
     int gsFit = 0;
+    float gsShade = 0.0f;
+    float gsShadeSize = 22.0f;
     bool muted = false;
     float gradeLight = 0.0f;
     float gradeContrast = 0.0f;
@@ -192,6 +194,7 @@ struct TitleCard {
     int scriptLine = 0;
     float typeScale = 1.0f;
     float rot = 0.0f;
+    float shadeThick = 1.0f;
     int anim = -1;
     int animDir = 0;
     float animSpeed = 1.0f;
@@ -3082,6 +3085,51 @@ static Motion TitleMotion(const TitleCard& card, float now) {
     return MotionAt(card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin, now - card.start, card.duration);
 }
 
+static float SoftCover(float inset, float aa);
+
+static void PaintRectShadow(uint8_t* canvas, int w, int h, float cx, float cy, float hw, float hh, float rad,
+                           float amount, float thickPx, bool ringOnly) {
+    if (!canvas || amount < 0.012f || thickPx < 0.4f || w < 2 || h < 2) return;
+    if (hw < 1.0f) hw = 1.0f;
+    if (hh < 1.0f) hh = 1.0f;
+    float drop = thickPx * 0.38f;
+    float cs = std::cos(rad);
+    float sn = std::sin(rad);
+    float ext = std::sqrt((hw + thickPx) * (hw + thickPx) + (hh + thickPx) * (hh + thickPx)) + drop + 2.0f;
+    int x0 = std::max(0, (int)std::floor(cx - ext));
+    int y0 = std::max(0, (int)std::floor(cy - ext));
+    int x1 = std::min(w, (int)std::ceil(cx + ext));
+    int y1 = std::min(h, (int)std::ceil(cy + ext + drop));
+    for (int y = y0; y < y1; y++) {
+        for (int x = x0; x < x1; x++) {
+            float dx = (x + 0.5f) - cx;
+            float dy = (y + 0.5f) - (cy + drop);
+            float lx = dx * cs + dy * sn;
+            float ly = -dx * sn + dy * cs;
+            float ox = std::fabs(lx) - hw;
+            float oy = std::fabs(ly) - hh;
+            float dist = 0.0f;
+            if (ox > 0.0f || oy > 0.0f) {
+                float ax = ox > 0.0f ? ox : 0.0f;
+                float ay = oy > 0.0f ? oy : 0.0f;
+                dist = std::sqrt(ax * ax + ay * ay);
+            }
+            if (dist >= thickPx) continue;
+            if (ringOnly && dist <= 0.0f) continue;
+            float t = 1.0f - dist / thickPx;
+            float s = t * t * (3.0f - 2.0f * t);
+            float a = amount * 0.78f * s;
+            if (a < 0.004f) continue;
+            if (a > 1.0f) a = 1.0f;
+            uint8_t* d = canvas + ((size_t)y * (size_t)w + (size_t)x) * 4;
+            float inv = 1.0f - a;
+            d[0] = (uint8_t)std::lround(d[0] * inv);
+            d[1] = (uint8_t)std::lround(d[1] * inv);
+            d[2] = (uint8_t)std::lround(d[2] * inv);
+        }
+    }
+}
+
 void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float local) {
     Clip posed;
     if (place && local >= 0.0f && place->anim >= 0) {
@@ -3126,7 +3174,13 @@ void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float 
         || (std::fabs(place->gsX) < 0.0005f && std::fabs(place->gsY) < 0.0005f
             && std::fabs(place->gsScale - 1.0f) < 0.0005f && std::fabs(place->gsAspect - 1.0f) < 0.0005f
             && std::fabs(place->gsRot) < 0.05f);
+    auto drop = [&](float scx, float scy, float shw, float shh, float srad) {
+        if (!place || place->gsShade < 0.012f) return;
+        float px = place->gsShadeSize * ((float)h / 1080.0f);
+        PaintRectShadow(canvas.data(), w, h, scx, scy, shw, shh, srad, place->gsShade * cover, px, d.opaque && cover > 0.98f);
+    };
     if (plain) {
+        drop(ox + fw * 0.5f, oy + fh * 0.5f, fw * 0.5f, fh * 0.5f, 0.0f);
         for (int y = 0; y < fh; y++) {
             size_t dstOff = ((size_t)(oy + y) * (size_t)w + (size_t)ox) * 4;
             const uint8_t* src = d.fitted.data() + (size_t)y * (size_t)fw * 4;
@@ -3155,8 +3209,11 @@ void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float 
     float hw = fw * 0.5f * place->gsScale * aspect;
     float hh = fh * 0.5f * place->gsScale;
     float rad = place->gsRot * 0.01745329252f;
+    drop(cx, cy, hw, hh, rad);
     float cs = std::cos(rad), sn = std::sin(rad);
-    float ext = std::sqrt(hw * hw + hh * hh) + 2.0f;
+    bool softEdge = std::fabs(place->gsRot) > 0.4f;
+    float aa = softEdge ? 1.25f : 0.0f;
+    float ext = std::sqrt(hw * hw + hh * hh) + aa + 2.0f;
     int x0 = std::max(0, (int)std::floor(cx - ext));
     int y0 = std::max(0, (int)std::floor(cy - ext));
     int x1 = std::min(w, (int)std::ceil(cx + ext));
@@ -3168,21 +3225,66 @@ void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float 
             float dy = (y + 0.5f) - cy;
             float lx = dx * cs + dy * sn;
             float ly = -dx * sn + dy * cs;
-            if (lx < -hw || lx > hw || ly < -hh || ly > hh) continue;
-            int sx = (int)((lx / (hw * 2.0f) + 0.5f) * fw);
-            int sy = (int)((ly / (hh * 2.0f) + 0.5f) * fh);
-            if (sx < 0 || sy < 0 || sx >= fw || sy >= fh) continue;
-            const uint8_t* s = src + ((size_t)sy * fw + sx) * 4;
+            if (std::fabs(lx) > hw + aa || std::fabs(ly) > hh + aa) continue;
+            float cov = 1.0f;
+            if (softEdge) {
+                float inset = std::min(hw - std::fabs(lx), hh - std::fabs(ly));
+                cov = SoftCover(inset, aa);
+                if (cov <= 0.004f) continue;
+            } else if (lx < -hw || lx > hw || ly < -hh || ly > hh) {
+                continue;
+            }
+            float fx = (lx / (hw * 2.0f) + 0.5f) * (float)fw - 0.5f;
+            float fy = (ly / (hh * 2.0f) + 0.5f) * (float)fh - 0.5f;
+            if (fx < 0.0f) fx = 0.0f;
+            if (fy < 0.0f) fy = 0.0f;
+            if (fx > (float)fw - 1.001f) fx = (float)fw - 1.001f;
+            if (fy > (float)fh - 1.001f) fy = (float)fh - 1.001f;
+            int sx0 = (int)fx;
+            int sy0 = (int)fy;
+            float tx = fx - (float)sx0;
+            float ty = fy - (float)sy0;
+            if (sx0 < 0) sx0 = 0;
+            if (sy0 < 0) sy0 = 0;
+            if (sx0 >= fw) sx0 = fw - 1;
+            if (sy0 >= fh) sy0 = fh - 1;
+            int sx1 = sx0 + 1 < fw ? sx0 + 1 : sx0;
+            int sy1 = sy0 + 1 < fh ? sy0 + 1 : sy0;
+            auto pix = [&](int sx, int sy, float& r, float& g, float& b, float& a) {
+                const uint8_t* p = src + ((size_t)sy * fw + sx) * 4;
+                r = p[0]; g = p[1]; b = p[2]; a = d.opaque ? 255.0f : p[3];
+            };
+            float r00, g00, b00, a00, r10, g10, b10, a10, r01, g01, b01, a01, r11, g11, b11, a11;
+            pix(sx0, sy0, r00, g00, b00, a00);
+            pix(sx1, sy0, r10, g10, b10, a10);
+            pix(sx0, sy1, r01, g01, b01, a01);
+            pix(sx1, sy1, r11, g11, b11, a11);
+            float r0 = r00 * (1.0f - tx) + r10 * tx;
+            float g0 = g00 * (1.0f - tx) + g10 * tx;
+            float b0 = b00 * (1.0f - tx) + b10 * tx;
+            float a0 = a00 * (1.0f - tx) + a10 * tx;
+            float r1 = r01 * (1.0f - tx) + r11 * tx;
+            float g1 = g01 * (1.0f - tx) + g11 * tx;
+            float b1 = b01 * (1.0f - tx) + b11 * tx;
+            float a1 = a01 * (1.0f - tx) + a11 * tx;
+            float rr = r0 * (1.0f - ty) + r1 * ty;
+            float gg = g0 * (1.0f - ty) + g1 * ty;
+            float bb = b0 * (1.0f - ty) + b1 * ty;
+            float aa = (a0 * (1.0f - ty) + a1 * ty) * cov;
+            if (cover < 0.999f) aa *= cover;
+            if (aa < 0.5f) continue;
             uint8_t* dst = canvas.data() + ((size_t)y * w + x) * 4;
-            unsigned a = d.opaque ? 255u : s[3];
-            if (cover < 0.999f) a = (unsigned)((float)a * cover + 0.5f);
-            if (a > 255) a = 255;
-            if (a >= 250 && cover >= 0.999f) {
-                dst[0] = s[0]; dst[1] = s[1]; dst[2] = s[2]; dst[3] = 255;
-            } else if (a > 0) {
-                dst[0] = (uint8_t)((s[0] * a + dst[0] * (255 - a)) / 255);
-                dst[1] = (uint8_t)((s[1] * a + dst[1] * (255 - a)) / 255);
-                dst[2] = (uint8_t)((s[2] * a + dst[2] * (255 - a)) / 255);
+            if (aa >= 250.0f) {
+                dst[0] = (uint8_t)std::lround(rr);
+                dst[1] = (uint8_t)std::lround(gg);
+                dst[2] = (uint8_t)std::lround(bb);
+                dst[3] = 255;
+            } else {
+                float inv = (255.0f - aa) / 255.0f;
+                float k = aa / 255.0f;
+                dst[0] = (uint8_t)std::lround(rr * k + dst[0] * inv);
+                dst[1] = (uint8_t)std::lround(gg * k + dst[1] * inv);
+                dst[2] = (uint8_t)std::lround(bb * k + dst[2] * inv);
                 dst[3] = 255;
             }
         }
@@ -3673,7 +3775,7 @@ static void ChromaKey(float r, float g, float b, float sim, float soft, float sp
 
 static void BlendChromaPlaced(uint8_t* dst, int dw, int dh, const uint8_t* src, int sw, int sh,
                               float sim, float soft, float spill, float ox, float oy, float scale, float opacity,
-                              float aspect, float rotDeg) {
+                              float aspect, float rotDeg, float shade = 0.0f, float shadePx = 0.0f) {
     if (!dst || !src || sw < 1 || sh < 1 || scale < 0.05f || dw < 1 || dh < 1) return;
     if (aspect < 0.05f) aspect = 0.05f;
     float cx = dw * 0.5f + ox * dw * 0.5f;
@@ -3684,7 +3786,11 @@ static void BlendChromaPlaced(uint8_t* dst, int dw, int dh, const uint8_t* src, 
     float rad = rotDeg * 0.01745329252f;
     float cs = std::cos(rad);
     float sn = std::sin(rad);
-    float ext = std::sqrt(hw * hw + hh * hh) + 2.0f;
+    if (shade > 0.012f && shadePx > 0.4f)
+        PaintRectShadow(dst, dw, dh, cx, cy, hw, hh, rad, shade * opacity, shadePx * ((float)dh / 1080.0f), false);
+    bool softEdge = std::fabs(rotDeg) > 0.4f;
+    float aa = softEdge ? 1.25f : 0.0f;
+    float ext = std::sqrt(hw * hw + hh * hh) + aa + 2.0f;
     int x0 = std::max(0, (int)std::floor(cx - ext));
     int y0 = std::max(0, (int)std::floor(cy - ext));
     int x1 = std::min(dw, (int)std::ceil(cx + ext));
@@ -3695,20 +3801,49 @@ static void BlendChromaPlaced(uint8_t* dst, int dw, int dh, const uint8_t* src, 
             float dy = (y + 0.5f) - cy;
             float lx = dx * cs + dy * sn;
             float ly = -dx * sn + dy * cs;
-            if (lx < -hw || lx > hw || ly < -hh || ly > hh) continue;
-            int sx = (int)((lx / (hw * 2.0f) + 0.5f) * sw);
-            int sy = (int)((ly / (hh * 2.0f) + 0.5f) * sh);
-            if (sx < 0 || sy < 0 || sx >= sw || sy >= sh) continue;
-            const uint8_t* s = src + ((size_t)sy * sw + sx) * 4;
-            float r, g, b, a;
-            ChromaKey(s[0] / 255.0f, s[1] / 255.0f, s[2] / 255.0f, sim, soft, spill, r, g, b, a);
-            a *= opacity;
+            if (std::fabs(lx) > hw + aa || std::fabs(ly) > hh + aa) continue;
+            float cov = 1.0f;
+            if (softEdge) {
+                cov = SoftCover(std::min(hw - std::fabs(lx), hh - std::fabs(ly)), aa);
+                if (cov <= 0.004f) continue;
+            } else if (lx < -hw || lx > hw || ly < -hh || ly > hh) {
+                continue;
+            }
+            float fx = (lx / (hw * 2.0f) + 0.5f) * (float)sw - 0.5f;
+            float fy = (ly / (hh * 2.0f) + 0.5f) * (float)sh - 0.5f;
+            if (fx < 0.0f) fx = 0.0f;
+            if (fy < 0.0f) fy = 0.0f;
+            if (fx > (float)sw - 1.001f) fx = (float)sw - 1.001f;
+            if (fy > (float)sh - 1.001f) fy = (float)sh - 1.001f;
+            int sx0 = (int)fx;
+            int sy0 = (int)fy;
+            if (sx0 < 0) sx0 = 0;
+            if (sy0 < 0) sy0 = 0;
+            if (sx0 >= sw) sx0 = sw - 1;
+            if (sy0 >= sh) sy0 = sh - 1;
+            int sx1 = sx0 + 1 < sw ? sx0 + 1 : sx0;
+            int sy1 = sy0 + 1 < sh ? sy0 + 1 : sy0;
+            float tx = fx - (float)sx0;
+            float ty = fy - (float)sy0;
+            auto at = [&](int sx, int sy) -> const uint8_t* {
+                return src + ((size_t)sy * sw + sx) * 4;
+            };
+            const uint8_t* p00 = at(sx0, sy0);
+            const uint8_t* p10 = at(sx1, sy0);
+            const uint8_t* p01 = at(sx0, sy1);
+            const uint8_t* p11 = at(sx1, sy1);
+            float r = ((p00[0] * (1.0f - tx) + p10[0] * tx) * (1.0f - ty) + (p01[0] * (1.0f - tx) + p11[0] * tx) * ty) / 255.0f;
+            float g = ((p00[1] * (1.0f - tx) + p10[1] * tx) * (1.0f - ty) + (p01[1] * (1.0f - tx) + p11[1] * tx) * ty) / 255.0f;
+            float b = ((p00[2] * (1.0f - tx) + p10[2] * tx) * (1.0f - ty) + (p01[2] * (1.0f - tx) + p11[2] * tx) * ty) / 255.0f;
+            float kr, kg, kb, a;
+            ChromaKey(r, g, b, sim, soft, spill, kr, kg, kb, a);
+            a *= opacity * cov;
             if (a < 0.004f) continue;
             uint8_t* d = dst + ((size_t)y * dw + x) * 4;
             float ia = 1.0f - a;
-            d[0] = (uint8_t)std::lround(r * a * 255.0f + d[0] * ia);
-            d[1] = (uint8_t)std::lround(g * a * 255.0f + d[1] * ia);
-            d[2] = (uint8_t)std::lround(b * a * 255.0f + d[2] * ia);
+            d[0] = (uint8_t)std::lround(kr * a * 255.0f + d[0] * ia);
+            d[1] = (uint8_t)std::lround(kg * a * 255.0f + d[1] * ia);
+            d[2] = (uint8_t)std::lround(kb * a * 255.0f + d[2] * ia);
             d[3] = 255;
         }
     }
@@ -3901,6 +4036,8 @@ static void DrawPictureControls(Clip& c) {
     if (SliderTyped("Size", &c.gsScale, 0.05f, 4.0f, "%.2f")) c.gsFit = 2;
     if (SliderTyped("Aspect", &c.gsAspect, 0.25f, 4.0f, "%.2f")) c.gsFit = 2;
     SliderTyped("Rotate", &c.gsRot, -180.0f, 180.0f, "%.1f");
+    SliderTyped("Shadow", &c.gsShade, 0.0f, 1.0f, "%.2f");
+    SliderTyped("Thickness", &c.gsShadeSize, 0.0f, 80.0f, "%.0f");
 }
 
 static void DrawBlurGraph(float* k) {
@@ -5059,12 +5196,14 @@ struct TitleShell {
     float edgeInner = 0.0f;
 };
 
-static TitleShell TitleShellOf(float size, float edgeAmt) {
+static TitleShell TitleShellOf(float size, float edgeAmt, float thick = 1.0f) {
     TitleShell s;
-    s.shadeGrow = size * 0.042f;
-    s.shadeY = size * 0.020f;
-    s.shadeGrow2 = size * 0.014f;
-    s.shadeY2 = size * 0.008f;
+    if (thick < 0.0f) thick = 0.0f;
+    if (thick > 4.0f) thick = 4.0f;
+    s.shadeGrow = size * 0.042f * thick;
+    s.shadeY = size * 0.020f * thick;
+    s.shadeGrow2 = size * 0.014f * thick;
+    s.shadeY2 = size * 0.008f * thick;
     if (edgeAmt > 0.001f) {
         s.edgeOuter = size * edgeAmt * 1.40f;
         s.edgeInner = size * edgeAmt * 0.62f;
@@ -5428,6 +5567,7 @@ static void FillBar(uint8_t* canvas, int cw, int ch, int x0, int y0, int x1, int
     float sn = std::sin(rad);
     int ix0, iy0, ix1, iy1;
     TurnedBounds(fx0, fy0, fx1, fy1, pivotX, pivotY, cs, sn, ix0, iy0, ix1, iy1);
+    ix0 -= 2; iy0 -= 2; ix1 += 2; iy1 += 2;
     for (int y = iy0; y < iy1; y++) {
         if (y < 0 || y >= ch) continue;
         for (int x = ix0; x < ix1; x++) {
@@ -5438,11 +5578,14 @@ static void FillBar(uint8_t* canvas, int cw, int ch, int x0, int y0, int x1, int
             float dy = -(px - pivotX) * sn + (py - pivotY) * cs;
             float lx = pivotX + dx;
             float ly = pivotY + dy;
-            if (lx < fx0 || lx >= fx1 || ly < fy0 || ly >= fy1) continue;
+            float inset = std::min(std::min(lx - fx0, fx1 - lx), std::min(ly - fy0, fy1 - ly));
+            float cov = SoftCover(inset, 1.25f);
+            if (cov <= 0.004f) continue;
+            float a = alpha * cov;
             uint8_t* d = canvas + ((size_t)y * (size_t)cw + (size_t)x) * 4;
-            d[0] = (uint8_t)std::lround(8 * alpha + d[0] * (1.0f - alpha));
-            d[1] = (uint8_t)std::lround(10 * alpha + d[1] * (1.0f - alpha));
-            d[2] = (uint8_t)std::lround(14 * alpha + d[2] * (1.0f - alpha));
+            d[0] = (uint8_t)std::lround(8 * a + d[0] * (1.0f - a));
+            d[1] = (uint8_t)std::lround(10 * a + d[1] * (1.0f - a));
+            d[2] = (uint8_t)std::lround(14 * a + d[2] * (1.0f - a));
         }
     }
 }
@@ -5510,6 +5653,14 @@ static float TitleWidth(int face, float size, const std::string& text, float tra
     return x;
 }
 
+static float SoftCover(float inset, float aa) {
+    if (aa < 0.05f || inset >= aa) return 1.0f;
+    float t = (inset + aa) / (aa * 2.0f);
+    if (t <= 0.0f) return 0.0f;
+    if (t >= 1.0f) return 1.0f;
+    return t * t * (3.0f - 2.0f * t);
+}
+
 static void StampTurned(uint8_t* canvas, int cw, int ch, const ImFontGlyph* glyph,
                         float x0, float y0, float x1, float y1,
                         unsigned char cr, unsigned char cg, unsigned char cb, float opacity,
@@ -5530,10 +5681,10 @@ static void StampTurned(uint8_t* canvas, int cw, int ch, const ImFontGlyph* glyp
         if (ry < miny) miny = ry;
         if (ry > maxy) maxy = ry;
     }
-    int ix0 = (int)std::floor(minx);
-    int iy0 = (int)std::floor(miny);
-    int ix1 = (int)std::ceil(maxx);
-    int iy1 = (int)std::ceil(maxy);
+    int ix0 = (int)std::floor(minx) - 2;
+    int iy0 = (int)std::floor(miny) - 2;
+    int ix1 = (int)std::ceil(maxx) + 2;
+    int iy1 = (int)std::ceil(maxy) + 2;
     float gw = x1 - x0;
     float gh = y1 - y0;
     for (int y = iy0; y < iy1; y++) {
@@ -5546,9 +5697,16 @@ static void StampTurned(uint8_t* canvas, int cw, int ch, const ImFontGlyph* glyp
             float dy = -(px - pivotX) * sn + (py - pivotY) * cs;
             float lx = pivotX + dx;
             float ly = pivotY + dy;
+            float inset = std::min(std::min(lx - x0, x1 - lx), std::min(ly - y0, y1 - ly));
+            if (inset <= -1.15f) continue;
+            float cov = SoftCover(inset, 1.15f);
+            if (cov <= 0.004f) continue;
             float u = (lx - x0) / gw;
             float v = (ly - y0) / gh;
-            if (u < 0.0f || v < 0.0f || u > 1.0f || v > 1.0f) continue;
+            if (u < 0.0f) u = 0.0f;
+            if (v < 0.0f) v = 0.0f;
+            if (u > 1.0f) u = 1.0f;
+            if (v > 1.0f) v = 1.0f;
             float ax = (glyph->U0 + u * (glyph->U1 - glyph->U0)) * (float)fontAtlasW;
             float ay = (glyph->V0 + v * (glyph->V1 - glyph->V0)) * (float)fontAtlasH;
             float minX = glyph->U0 * (float)fontAtlasW + 0.5f;
@@ -5561,7 +5719,7 @@ static void StampTurned(uint8_t* canvas, int cw, int ch, const ImFontGlyph* glyp
             if (ax > maxX) ax = maxX;
             if (ay < minY) ay = minY;
             if (ay > maxY) ay = maxY;
-            float fill = AtlasAlpha(ax, ay);
+            float fill = AtlasAlpha(ax, ay) * cov;
             if (fill < 0.004f) continue;
             BlendPixel(canvas + ((size_t)y * (size_t)cw + (size_t)x) * 4, cr, cg, cb, fill * opacity);
         }
@@ -5603,7 +5761,8 @@ static unsigned char UnitByte(float v) {
 static void TitlePaintCpu(uint8_t* canvas, int cw, int ch, int face, float size, float x, float y,
                           const std::string& text, float track,
                           const float fill[3], const float edge[3], float edgeAmt, float shade,
-                          float fade = 1.0f, float pivotX = 0.0f, float pivotY = 0.0f, float rad = 0.0f) {
+                          float fade = 1.0f, float pivotX = 0.0f, float pivotY = 0.0f, float rad = 0.0f,
+                          float shadeThick = 1.0f) {
     if (!canvas || text.empty() || size < 2.0f) return;
     if (shade < 0.0f) shade = 0.0f;
     if (shade > 1.0f) shade = 1.0f;
@@ -5612,7 +5771,7 @@ static void TitlePaintCpu(uint8_t* canvas, int cw, int ch, int face, float size,
     if (fade < 0.004f) return;
     if (edgeAmt < 0.0f) edgeAmt = 0.0f;
     if (edgeAmt > 0.08f) edgeAmt = 0.08f;
-    TitleShell sh = TitleShellOf(size, edgeAmt);
+    TitleShell sh = TitleShellOf(size, edgeAmt, shadeThick);
     if (shade > 0.02f) {
         TitleBlit(canvas, cw, ch, face, size, x, y + sh.shadeY, text, track, sh.shadeGrow, 0, 0, 0, shade * 0.22f * fade, pivotX, pivotY, rad);
         TitleBlit(canvas, cw, ch, face, size, x + size * 0.004f, y + sh.shadeY2, text, track, sh.shadeGrow2, 0, 0, 0, shade * 0.40f * fade, pivotX, pivotY, rad);
@@ -5667,6 +5826,7 @@ static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, f
         }
         int ix0, iy0, ix1, iy1;
         TurnedBounds(ax, ay, bx, by, pivotX, pivotY, cs, sn, ix0, iy0, ix1, iy1);
+        ix0 -= 2; iy0 -= 2; ix1 += 2; iy1 += 2;
         for (int yy = iy0; yy < iy1; yy++) {
             if (yy < 0 || yy >= ch) continue;
             for (int xx = ix0; xx < ix1; xx++) {
@@ -5677,8 +5837,10 @@ static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, f
                 float dy = -(px - pivotX) * sn + (py - pivotY) * cs;
                 float lx = pivotX + dx;
                 float ly = pivotY + dy;
-                if (lx < ax || lx >= bx || ly < ay || ly >= by) continue;
-                BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, gv, b, a);
+                float inset = std::min(std::min(lx - ax, bx - lx), std::min(ly - ay, by - ly));
+                float cov = SoftCover(inset, 1.2f);
+                if (cov <= 0.004f) continue;
+                BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, gv, b, a * cov);
             }
         }
     };
@@ -5704,6 +5866,7 @@ static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, f
         }
         int ix0, iy0, ix1, iy1;
         TurnedBounds(cx - s, cy - s, cx + s, cy + s, pivotX, pivotY, cs, sn, ix0, iy0, ix1, iy1);
+        ix0 -= 2; iy0 -= 2; ix1 += 2; iy1 += 2;
         for (int yy = iy0; yy <= iy1; yy++) {
             if (yy < 0 || yy >= ch) continue;
             for (int xx = ix0; xx <= ix1; xx++) {
@@ -5716,8 +5879,10 @@ static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, f
                 float ly = pivotY + dy;
                 float ux = std::fabs(lx - cx) / s;
                 float uy = std::fabs(ly - cy) / s;
-                if (ux + uy <= 1.0f)
-                    BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, gv, b, a);
+                float inset = (1.0f - ux - uy) * s;
+                float cov = SoftCover(inset, 1.2f);
+                if (cov <= 0.004f) continue;
+                BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, gv, b, a * cov);
             }
         }
     };
@@ -5894,7 +6059,7 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
             float x = place.align == 1 ? left : ax - w * 0.5f;
             if (place.ghost)
                 TitlePaintCpu(canvas, cw, ch, face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f, mv.alpha, ax, ay, rad);
-            TitlePaintCpu(canvas, cw, ch, face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade, mv.alpha, ax, ay, rad);
+            TitlePaintCpu(canvas, cw, ch, face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade, mv.alpha, ax, ay, rad, card.shadeThick);
         };
         if (place.subAbove) {
             one(under, subFace, subSize, y, 0.0f);
@@ -6140,14 +6305,14 @@ void ExportSession::Step() {
         PoseClip(c, (float)t, gsX, gsY, gsSc, gsAsp, gsRot, gsCover);
         if (RifePair(c.mediaId, mediaT, speed, mid, mw, mh)) {
             BlendChromaPlaced(base.data(), w, h, mid.data(), mw, mh,
-                              c.keySim, c.keySoft, c.keySpill, gsX, gsY, gsSc, gsCover, gsAsp, gsRot);
+                              c.keySim, c.keySoft, c.keySpill, gsX, gsY, gsSc, gsCover, gsAsp, gsRot, c.gsShade, c.gsShadeSize);
             canvas.swap(base);
         } else {
             int idx = OpenDec(c.mediaId);
             if (idx >= 0 && EnsureFrame(c.mediaId, mediaT) && idx < (int)decs.size() && !decs[idx].rgba.empty()) {
                 ExpDec& d = decs[idx];
                 BlendChromaPlaced(base.data(), w, h, d.rgba.data(), d.rw, d.rh,
-                                  c.keySim, c.keySoft, c.keySpill, gsX, gsY, gsSc, gsCover, gsAsp, gsRot);
+                                  c.keySim, c.keySoft, c.keySpill, gsX, gsY, gsSc, gsCover, gsAsp, gsRot, c.gsShade, c.gsShadeSize);
                 canvas.swap(base);
             }
         }
@@ -6834,6 +6999,35 @@ static void PictureCorners(ImVec2 a, ImVec2 b, float ox, float oy, float scale, 
     }
 }
 
+static void DrawObjectShadow(const ImVec2 q[4], float amount, float thickPx) {
+    if (amount < 0.012f || thickPx < 0.4f) return;
+    float cx = (q[0].x + q[1].x + q[2].x + q[3].x) * 0.25f;
+    float cy = (q[0].y + q[1].y + q[2].y + q[3].y) * 0.25f;
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    float drop = thickPx * 0.38f;
+    const int layers = 8;
+    for (int i = layers; i >= 1; --i) {
+        float t = (float)i / (float)layers;
+        float grow = thickPx * t;
+        float a = amount * 0.20f * (1.0f - t * 0.75f);
+        if (a < 0.004f) continue;
+        glColor4f(0.0f, 0.0f, 0.0f, a);
+        glBegin(GL_QUADS);
+        for (int k = 0; k < 4; k++) {
+            float dx = q[k].x - cx;
+            float dy = q[k].y - cy;
+            float len = std::sqrt(dx * dx + dy * dy);
+            float s = len > 0.5f ? (len + grow) / len : 1.0f;
+            glVertex2f(cx + dx * s, cy + dy * s + drop);
+        }
+        glEnd();
+    }
+    glEnable(GL_TEXTURE_2D);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
 #ifdef HAVE_FFMPEG
 static float ShownAspect(int clip) {
     if (clip >= 0) {
@@ -7032,7 +7226,8 @@ static void DrawXformChrome(int top, int plate) {
 #endif
 
 void BlitVideo(ImVec2 p0, ImVec2 p1, GLuint tex, int vw, int vh, ImVec2 clip0, ImVec2 clip1,
-               float ox = 0.0f, float oy = 0.0f, float scale = 1.0f, float aspect = 1.0f, float rot = 0.0f, bool blendAlpha = false, float cover = 1.0f) {
+               float ox = 0.0f, float oy = 0.0f, float scale = 1.0f, float aspect = 1.0f, float rot = 0.0f, bool blendAlpha = false, float cover = 1.0f,
+               float shade = 0.0f, float shadePx = 0.0f) {
     if (!tex || vw <= 0 || vh <= 0) return;
     if (cover < 0.0f) cover = 0.0f;
     if (cover > 1.0f) cover = 1.0f;
@@ -7093,6 +7288,26 @@ void BlitVideo(ImVec2 p0, ImVec2 p1, GLuint tex, int vw, int vh, ImVec2 clip0, I
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glLoadIdentity();
+    if (shade > 0.012f && shadePx > 0.4f) {
+        ImVec2 sq[4];
+        if (moved) {
+            sq[0] = quad[0]; sq[1] = quad[1]; sq[2] = quad[2]; sq[3] = quad[3];
+        } else {
+            sq[0] = ImVec2(a.x, a.y); sq[1] = ImVec2(b.x, a.y); sq[2] = ImVec2(b.x, b.y); sq[3] = ImVec2(a.x, b.y);
+        }
+        if (graded && pglUseProgram) pglUseProgram(0);
+        DrawObjectShadow(sq, shade * cover, shadePx * (areaH / 1080.0f));
+        glBindTexture(GL_TEXTURE_2D, tex);
+        if (graded) BindGrade(*activeGrade, vw, vh, cover);
+        else if (pglUseProgram) pglUseProgram(0);
+        if (useBlend) {
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        } else {
+            glDisable(GL_BLEND);
+        }
+        glColor4f(1.f, 1.f, 1.f, cover);
+    }
     glBegin(GL_QUADS);
     if (moved) {
         glTexCoord2f(0, 0); glVertex2f(quad[0].x, quad[0].y);
@@ -7788,6 +8003,11 @@ void BlitFxPair(ImVec2 p0, ImVec2 p1, GLuint texA, int aw, int ah, GLuint texB, 
         if (clip) PoseClip(*clip, currentTime, ox, oy, sc, asp, rot, alpha);
         ImVec2 q[4];
         PictureCorners(a, b, ox, oy, sc, asp, rot, q);
+        if (clip && clip->gsShade > 0.012f && clip->gsShadeSize > 0.4f) {
+            if (pglUseProgram) pglUseProgram(0);
+            DrawObjectShadow(q, clip->gsShade * alpha, clip->gsShadeSize * ((b.y - a.y) / 1080.0f));
+            glBindTexture(GL_TEXTURE_2D, tex);
+        }
         bool graded = activeGrade && BindGrade(*activeGrade, tw, th, alpha);
         if (!graded && pglUseProgram) pglUseProgram(0);
         glBindTexture(GL_TEXTURE_2D, tex);
@@ -8013,15 +8233,32 @@ static void DrawBackgroundClip(int clip, ImVec2 view0, ImVec2 view1) {
     float cover = OpacityAt(c, currentTime - c.startTime);
     float ox = c.gsX, oy = c.gsY, sc = c.gsScale, asp = c.gsAspect, rot = c.gsRot;
     PoseClip(c, currentTime, ox, oy, sc, asp, rot, cover);
-    BlitVideo(view0, view1, tex, tw, th, view0, view1, ox, oy, sc, asp, rot, alpha, cover);
+    BlitVideo(view0, view1, tex, tw, th, view0, view1, ox, oy, sc, asp, rot, alpha, cover, c.gsShade, c.gsShadeSize);
     recordFit = rec;
     activeGrade = saved;
 }
 
-void BlitKeyed(ImVec2 a, ImVec2 b, GLuint tex, float sim, float soft, float spill, float ox, float oy, float scale, float opacity, float aspect, float rot) {
+void BlitKeyed(ImVec2 a, ImVec2 b, GLuint tex, float sim, float soft, float spill, float ox, float oy, float scale, float opacity, float aspect, float rot,
+               float shade = 0.0f, float shadePx = 0.0f) {
     if (!tex || b.x - a.x < 2 || b.y - a.y < 2 || scale < 0.05f) return;
     ImVec2 q[4];
     PictureCorners(a, b, ox, oy, scale, aspect, rot, q);
+    if (shade > 0.012f && shadePx > 0.4f && pglUseProgram) pglUseProgram(0);
+    if (shade > 0.012f && shadePx > 0.4f) {
+        ImGuiIO& io = ImGui::GetIO();
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadIdentity();
+        glOrtho(0, io.DisplaySize.x, io.DisplaySize.y, 0, -1, 1);
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+        DrawObjectShadow(q, shade * opacity, shadePx * ((b.y - a.y) / 1080.0f));
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+        glMatrixMode(GL_MODELVIEW);
+    }
     bool keyed = BindKey(sim, soft, spill, opacity);
     if (!keyed && pglUseProgram) pglUseProgram(0);
     ImGuiIO& io = ImGui::GetIO();
@@ -8110,7 +8347,8 @@ static void DrawTitleRunGL(int face, float size, float x, float y, const std::st
 }
 
 static void TitlePaintGL(int face, float size, float x, float y, const std::string& text, float track,
-                         const float fill[3], const float edge[3], float edgeAmt, float shade, float fade = 1.0f) {
+                         const float fill[3], const float edge[3], float edgeAmt, float shade, float fade = 1.0f,
+                         float shadeThick = 1.0f) {
     if (text.empty() || size < 2.0f) return;
     if (shade < 0.0f) shade = 0.0f;
     if (shade > 1.0f) shade = 1.0f;
@@ -8119,7 +8357,7 @@ static void TitlePaintGL(int face, float size, float x, float y, const std::stri
     if (fade < 0.004f) return;
     if (edgeAmt < 0.0f) edgeAmt = 0.0f;
     if (edgeAmt > 0.08f) edgeAmt = 0.08f;
-    TitleShell sh = TitleShellOf(size, edgeAmt);
+    TitleShell sh = TitleShellOf(size, edgeAmt, shadeThick);
     if (shade > 0.02f) {
         glColor4f(0.0f, 0.0f, 0.0f, shade * 0.22f * fade);
         glBegin(GL_QUADS);
@@ -8490,9 +8728,14 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
             }
             float y0 = y - place.size * 0.18f;
             float y1 = y + block + place.size * 0.12f;
+            if (layTurn) {
+                glEnable(GL_POLYGON_SMOOTH);
+                glHint(GL_POLYGON_SMOOTH_HINT, GL_NICEST);
+            }
             glBegin(GL_QUADS);
             glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
             glEnd();
+            if (layTurn) glDisable(GL_POLYGON_SMOOTH);
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
         }
@@ -8522,7 +8765,7 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
             }
             if (place.ghost)
                 TitlePaintGL(face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f, mv.alpha);
-            TitlePaintGL(face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade, mv.alpha);
+            TitlePaintGL(face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade, mv.alpha, card.shadeThick);
             if (spin) glPopMatrix();
         };
         float top = y;
@@ -10269,7 +10512,8 @@ static void StoreClipGrade(Clip& c, const BusSegment& s) {
 static bool WriteXformLook(const std::string& path, const Clip& c) {
     FILE* f = LookCreate(path, "xform");
     if (!f) return false;
-    fprintf(f, "x %.5f\ny %.5f\nsize %.5f\naspect %.5f\nrot %.5f\n", c.gsX, c.gsY, c.gsScale, c.gsAspect, c.gsRot);
+    fprintf(f, "x %.5f\ny %.5f\nsize %.5f\naspect %.5f\nrot %.5f\nshade %.5f\nthick %.5f\n",
+            c.gsX, c.gsY, c.gsScale, c.gsAspect, c.gsRot, c.gsShade, c.gsShadeSize);
     fclose(f);
     return true;
 }
@@ -10279,22 +10523,27 @@ static bool ReadXformLook(const std::string& path, Clip& c) {
     if (!LookOpen(path, "xform", f)) return false;
     float x, y, size, aspect, rot;
     bool ok = TakeF(f, "x", x) && TakeF(f, "y", y) && TakeF(f, "size", size) && TakeF(f, "aspect", aspect) && TakeF(f, "rot", rot);
-    fclose(f);
-    if (!ok) return false;
+    if (!ok) { fclose(f); return false; }
     c.gsX = LimRange(x, -1.0f, 1.0f);
     c.gsY = LimRange(y, -1.0f, 1.0f);
     c.gsScale = LimRange(size, 0.05f, 4.0f);
     c.gsAspect = LimRange(aspect, 0.25f, 4.0f);
     c.gsRot = LimRange(rot, -180.0f, 180.0f);
     c.gsFit = 2;
+    c.gsShade = 0.0f;
+    c.gsShadeSize = 22.0f;
+    float shade = 0.0f, thick = 22.0f;
+    if (TakeF(f, "shade", shade)) c.gsShade = Clamp01(shade);
+    if (TakeF(f, "thick", thick)) c.gsShadeSize = LimRange(thick, 0.0f, 80.0f);
+    fclose(f);
     return true;
 }
 
 static bool WriteGsLook(const std::string& path, const Clip& c) {
     FILE* f = LookCreate(path, "gs");
     if (!f) return false;
-    fprintf(f, "x %.5f\ny %.5f\nsize %.5f\naspect %.5f\nrot %.5f\nsim %.5f\nsoft %.5f\nspill %.5f\nopacity %.5f\n",
-            c.gsX, c.gsY, c.gsScale, c.gsAspect, c.gsRot, c.keySim, c.keySoft, c.keySpill, c.gsOpacity);
+    fprintf(f, "x %.5f\ny %.5f\nsize %.5f\naspect %.5f\nrot %.5f\nsim %.5f\nsoft %.5f\nspill %.5f\nopacity %.5f\nshade %.5f\nthick %.5f\n",
+            c.gsX, c.gsY, c.gsScale, c.gsAspect, c.gsRot, c.keySim, c.keySoft, c.keySpill, c.gsOpacity, c.gsShade, c.gsShadeSize);
     fclose(f);
     return true;
 }
@@ -10306,8 +10555,7 @@ static bool ReadGsLook(const std::string& path, Clip& c) {
     bool ok = TakeF(f, "x", x) && TakeF(f, "y", y) && TakeF(f, "size", size) && TakeF(f, "aspect", aspect)
         && TakeF(f, "rot", rot) && TakeF(f, "sim", sim) && TakeF(f, "soft", soft) && TakeF(f, "spill", spill)
         && TakeF(f, "opacity", opacity);
-    fclose(f);
-    if (!ok) return false;
+    if (!ok) { fclose(f); return false; }
     c.gsX = LimRange(x, -1.0f, 1.0f);
     c.gsY = LimRange(y, -1.0f, 1.0f);
     c.gsScale = LimRange(size, 0.05f, 4.0f);
@@ -10318,6 +10566,12 @@ static bool ReadGsLook(const std::string& path, Clip& c) {
     c.keySpill = Clamp01(spill);
     c.gsOpacity = Clamp01(opacity);
     c.gsFit = 2;
+    c.gsShade = 0.0f;
+    c.gsShadeSize = 22.0f;
+    float shade = 0.0f, thick = 22.0f;
+    if (TakeF(f, "shade", shade)) c.gsShade = Clamp01(shade);
+    if (TakeF(f, "thick", thick)) c.gsShadeSize = LimRange(thick, 0.0f, 80.0f);
+    fclose(f);
     return true;
 }
 
@@ -10853,8 +11107,9 @@ bool SaveProject(const std::string& path) {
                 c.eqGain[0], c.eqGain[1], c.eqGain[2], c.eqGain[3],
                 c.eqGain[4], c.eqGain[5], c.eqGain[6], c.eqGain[7]);
         fprintf(f, "E %s %.4f\n", c.fxOut.empty() ? "-" : c.fxOut.c_str(), c.fxDur);
-        fprintf(f, "K %.3f %.3f %.3f %.3f %.3f %.3f %d %.3f %.3f %.2f %d\n",
-                c.keySim, c.keySoft, c.keySpill, c.gsX, c.gsY, c.gsScale, c.muted ? 1 : 0, c.gsOpacity, c.gsAspect, c.gsRot, c.gsFit);
+        fprintf(f, "K %.3f %.3f %.3f %.3f %.3f %.3f %d %.3f %.3f %.2f %d %.3f %.1f\n",
+                c.keySim, c.keySoft, c.keySpill, c.gsX, c.gsY, c.gsScale, c.muted ? 1 : 0, c.gsOpacity, c.gsAspect, c.gsRot, c.gsFit,
+                c.gsShade, c.gsShadeSize);
         fprintf(f, "G %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n",
                 c.gradeLight, c.gradeContrast, c.gradeWarm, c.gradeTint, c.gradeSat, c.gradeShadow, c.gradeGrain, c.gradeSharp);
         if (c.anim >= 0)
@@ -10898,6 +11153,8 @@ bool SaveProject(const std::string& path) {
             fprintf(f, "\t%d %d %.3f %d %.3f %.3f", card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin);
         if (std::fabs(card.rot) > 0.05f)
             fprintf(f, "\tR%.2f", card.rot);
+        if (std::fabs(card.shadeThick - 1.0f) > 0.02f)
+            fprintf(f, "\tS%.2f", card.shadeThick);
         fputc('\n', f);
     }
     fclose(f);
@@ -10957,6 +11214,8 @@ static Clip ClipWithoutFx(const Clip& s) {
     d.gsRot = s.gsRot;
     d.gsOpacity = s.gsOpacity;
     d.gsFit = s.gsFit;
+    d.gsShade = s.gsShade;
+    d.gsShadeSize = s.gsShadeSize;
     d.muted = s.muted;
     d.gradeLight = s.gradeLight;
     d.gradeContrast = s.gradeContrast;
@@ -11014,6 +11273,7 @@ static std::string EditSignature(const EditSnap& e) {
           << c.fxOut << '\t' << c.fxDur << '\t'
           << c.keySim << '\t' << c.keySoft << '\t' << c.keySpill << '\t'
           << c.gsX << '\t' << c.gsY << '\t' << c.gsScale << '\t' << c.gsAspect << '\t' << c.gsRot << '\t' << c.gsOpacity << '\t' << c.gsFit << '\t'
+          << c.gsShade << '\t' << c.gsShadeSize << '\t'
           << c.gradeLight << '\t' << c.gradeContrast << '\t' << c.gradeWarm << '\t' << c.gradeTint << '\t'
           << c.gradeSat << '\t' << c.gradeShadow << '\t' << c.gradeGrain << '\t' << c.gradeSharp << '\t'
           << c.anim << '\t' << c.animDir << '\t' << c.animSpeed << '\t' << c.animOut << '\t' << c.animZoom << '\t' << c.animSpin << '\t'
@@ -11040,7 +11300,7 @@ static std::string EditSignature(const EditSnap& e) {
           << card.fill[0] << '\t' << card.fill[1] << '\t' << card.fill[2] << '\t'
           << card.edge[0] << '\t' << card.edge[1] << '\t' << card.edge[2] << '\t'
           << card.edgeAmt << '\t' << card.shade << '\t' << card.face << '\t' << card.scriptLine << '\t'
-          << card.typeScale << '\t' << card.rot << '\t' << card.anim << '\t' << card.animDir << '\t' << card.animSpeed << '\t'
+          << card.typeScale << '\t' << card.rot << '\t' << card.shadeThick << '\t' << card.anim << '\t' << card.animDir << '\t' << card.animSpeed << '\t'
           << card.animOut << '\t' << card.animZoom << '\t' << card.animSpin << '\n';
     o << e.overlays.size() << '\n';
     for (const auto& fx : e.overlays) {
@@ -11463,9 +11723,9 @@ bool LoadProject(const std::string& path) {
                 }
             }
         } else if (line[0] == 'K' && line[1] == ' ' && !clips.empty()) {
-            float a = 0.35f, b = 0.22f, ck = 0.8f, x = 0, y = 0, sc = 1, op = 1, aspect = 1, rot = 0;
+            float a = 0.35f, b = 0.22f, ck = 0.8f, x = 0, y = 0, sc = 1, op = 1, aspect = 1, rot = 0, shade = 0, thick = 22;
             int mute = 0, fit = 0;
-            int n = sscanf(line, "K %f %f %f %f %f %f %d %f %f %f %d", &a, &b, &ck, &x, &y, &sc, &mute, &op, &aspect, &rot, &fit);
+            int n = sscanf(line, "K %f %f %f %f %f %f %d %f %f %f %d %f %f", &a, &b, &ck, &x, &y, &sc, &mute, &op, &aspect, &rot, &fit, &shade, &thick);
             if (n >= 3) {
                 clips.back().keySim = Clamp01(a);
                 clips.back().keySoft = Clamp01(b);
@@ -11481,6 +11741,12 @@ bool LoadProject(const std::string& path) {
             if (n >= 9) clips.back().gsAspect = aspect < 0.2f ? 0.2f : (aspect > 4.0f ? 4.0f : aspect);
             if (n >= 10) clips.back().gsRot = rot < -360.0f ? -360.0f : (rot > 360.0f ? 360.0f : rot);
             if (n >= 11) clips.back().gsFit = (fit == 1 || fit == 2) ? fit : 0;
+            if (n >= 12) clips.back().gsShade = Clamp01(shade);
+            if (n >= 13) {
+                if (thick < 0.0f) thick = 0.0f;
+                if (thick > 80.0f) thick = 80.0f;
+                clips.back().gsShadeSize = thick;
+            }
         } else if (line[0] == 'Y' && line[1] == ' ') {
             float tr, tg, tb, bp, br, bg, bb, gr, gg, gb;
             int border = 1, back = 0;
@@ -11598,6 +11864,15 @@ bool LoadProject(const std::string& path) {
                                     if (rv > 180.0f) rv = 180.0f;
                                     card.rot = rv;
                                 }
+                            }
+                        }
+                        const char* thickTxt = strstr(scaleTxt, "\tS");
+                        if (thickTxt && thickTxt[2]) {
+                            float tv = 1.0f;
+                            if (sscanf(thickTxt + 2, "%f", &tv) == 1) {
+                                if (tv < 0.0f) tv = 0.0f;
+                                if (tv > 3.0f) tv = 3.0f;
+                                card.shadeThick = tv;
                             }
                         }
                     }
@@ -12038,15 +12313,28 @@ int main(int argc, char* argv[]) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
+    SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 4);
 
     SDL_Window* window = SDL_CreateWindow("DaniWorldsStudio FFmpeg 56",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1600, 900,
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
-    if (!window) { SDL_Quit(); return 1; }
-
-    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
+    SDL_GLContext gl_context = window ? SDL_GL_CreateContext(window) : nullptr;
+    if (!window || !gl_context) {
+        if (gl_context) SDL_GL_DeleteContext(gl_context);
+        if (window) SDL_DestroyWindow(window);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 0);
+        SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 0);
+        window = SDL_CreateWindow("DaniWorldsStudio FFmpeg 56",
+            SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1600, 900,
+            SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+        if (!window) { SDL_Quit(); return 1; }
+        gl_context = SDL_GL_CreateContext(window);
+        if (!gl_context) { SDL_Quit(); return 1; }
+    }
     SDL_GL_MakeCurrent(window, gl_context);
     SDL_GL_SetSwapInterval(1);
+    glEnable(GL_MULTISAMPLE);
     pglUseProgram = (PFN_glUseProgramProc)SDL_GL_GetProcAddress("glUseProgram");
     HWND hwnd = GetSDLWindowHandle(window);
 
@@ -14532,6 +14820,9 @@ int main(int argc, char* argv[]) {
                 card.sub = HasHebrew(b) ? ReverseUtf8(b) : b;
                 ImGui::ColorEdit3("Color", card.fill);
                 ImGui::SliderFloat("Shadow", &card.shade, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Thickness", &card.shadeThick, 0.0f, 3.0f, "%.2f");
+                if (card.shadeThick < 0.0f) card.shadeThick = 0.0f;
+                if (card.shadeThick > 3.0f) card.shadeThick = 3.0f;
                 ImGui::SliderFloat("Border", &card.edgeAmt, 0.0f, 0.06f, "%.3f");
                 ImGui::ColorEdit3("Border color", card.edge);
                 ImGui::TextDisabled("Border is a soft edge. 0 is clean.");
@@ -14911,7 +15202,7 @@ int main(int argc, char* argv[]) {
                 float rot = pc ? pc->gsRot : 0.0f;
                 if (pc) PoseClip(*pc, currentTime, ox, oy, sc, asp, rot, cover);
                 BlitVideo(view0, view1, player->texture, player->width, player->height, view0, view1,
-                          ox, oy, sc, asp, rot, false, cover);
+                          ox, oy, sc, asp, rot, false, cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f);
             }
         } else if (player && player->hasFrame && player->texture) {
             const Clip* pc = nullptr;
@@ -14925,7 +15216,7 @@ int main(int argc, char* argv[]) {
             float rot = pc ? pc->gsRot : 0.0f;
             if (pc) PoseClip(*pc, currentTime, ox, oy, sc, asp, rot, cover);
             BlitVideo(view0, view1, player->texture, player->width, player->height, view0, view1,
-                      ox, oy, sc, asp, rot, false, cover);
+                      ox, oy, sc, asp, rot, false, cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f);
         }
         activeGrade = nullptr;
         recordFit = false;
@@ -14952,7 +15243,7 @@ int main(int argc, char* argv[]) {
                 float gsCover = gc.gsOpacity * OpacityAt(gc, currentTime - gc.startTime);
                 float ox = gc.gsX, oy = gc.gsY, sc = gc.gsScale, asp = gc.gsAspect, rot = gc.gsRot;
                 PoseClip(gc, currentTime, ox, oy, sc, asp, rot, gsCover);
-                BlitKeyed(a, b, tex, gc.keySim, gc.keySoft, gc.keySpill, ox, oy, sc, gsCover, asp, rot);
+                BlitKeyed(a, b, tex, gc.keySim, gc.keySoft, gc.keySpill, ox, oy, sc, gsCover, asp, rot, gc.gsShade, gc.gsShadeSize);
                 if (!fitValid) { fitA = a; fitB = b; fitValid = true; }
             }
         };
@@ -14971,7 +15262,7 @@ int main(int argc, char* argv[]) {
                 float ox = pc.gsX, oy = pc.gsY, sc = pc.gsScale, asp = pc.gsAspect, rot = pc.gsRot;
                 PoseClip(pc, currentTime, ox, oy, sc, asp, rot, cover);
                 BlitVideo(view0, view1, media[mid].thumb, media[mid].thumbW, media[mid].thumbH, view0, view1,
-                          ox, oy, sc, asp, rot, true, cover);
+                          ox, oy, sc, asp, rot, true, cover, pc.gsShade, pc.gsShadeSize);
             }
         }
         DrawPreviewTitles(view0, view1);
