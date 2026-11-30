@@ -250,6 +250,7 @@ bool isPlaying = false;
 bool repeatOn = false;
 bool snapEnabled = true;
 int selectedClip = -1;
+int selectedFx = -1;
 std::vector<int> selection;
 int fxOther = -1;
 float fxProgress = 0.0f;
@@ -9291,6 +9292,7 @@ static void UnselectAll() {
     mediaSel.clear();
     gOverlaySel = -1;
     selectedTitle = -1;
+    selectedFx = -1;
 }
 
 static int SelectedObjectCount() {
@@ -9312,6 +9314,7 @@ static void ClearLaneRivals() {
     mediaSel.clear();
     gOverlaySel = -1;
     selectedTitle = -1;
+    selectedFx = -1;
 }
 
 static void FocusOverlay(int i) {
@@ -9324,6 +9327,7 @@ static void FocusOverlay(int i) {
     subSelection.clear();
     mediaSel.clear();
     selectedTitle = -1;
+    selectedFx = -1;
 }
 
 static void DeleteOverlayIndex(int id) {
@@ -9352,6 +9356,7 @@ void SelectOnly(int i) {
     subSelection.clear();
     gOverlaySel = -1;
     selectedTitle = -1;
+    selectedFx = -1;
 }
 
 void ToggleSelect(int i) {
@@ -9365,6 +9370,7 @@ void ToggleSelect(int i) {
     mediaSel.clear();
     gOverlaySel = -1;
     selectedTitle = -1;
+    selectedFx = -1;
 }
 
 static bool ScreenHit(ImVec2 a, ImVec2 b, ImVec2 c0, ImVec2 c1) {
@@ -9414,7 +9420,10 @@ static void ApplyMarquee(ImVec2 m) {
         if (!ScreenHit(marqueeStart, m, c0, c1)) continue;
         subSelection.push_back(i);
     }
-    if (!selection.empty()) selectedClip = selection.back();
+    if (!selection.empty()) {
+        selectedClip = selection.back();
+        selectedFx = -1;
+    }
     if (!subSelection.empty()) {
         selectedSub = subSelection.back();
         if (subEditorOpen && selectedSub != prev) {
@@ -9510,20 +9519,34 @@ int FxPartner(int i) {
     return best;
 }
 
-static void DrawTransitionMark(ImDrawList* dl, ImVec2 cp0, ImVec2 cp1, int clip) {
-    if (!dl) return;
+static bool TransitionMarkBox(int clip, ImVec2 cp0, ImVec2 cp1, ImVec2& a, ImVec2& b, int& owner) {
+    owner = -1;
     int other = FxPartner(clip);
-    if (other < 0) return;
+    if (other < 0) return false;
     float t0 = 0, t1 = 0;
-    if (ClipOverlap(clip, other, t0, t1) < 0.05f) return;
+    if (ClipOverlap(clip, other, t0, t1) < 0.05f) return false;
     float x0 = cp0.x + (t0 - clips[clip].startTime) * pixelsPerSecond;
     float x1 = cp0.x + (t1 - clips[clip].startTime) * pixelsPerSecond;
     if (x0 < cp0.x) x0 = cp0.x;
     if (x1 > cp1.x) x1 = cp1.x;
-    if (x1 - x0 < 3.0f) return;
-    dl->AddRectFilled(ImVec2(x0, cp0.y), ImVec2(x1, cp1.y), IM_COL32(255, 168, 32, 120));
-    dl->AddLine(ImVec2(x0, cp0.y), ImVec2(x0, cp1.y), IM_COL32(255, 220, 140, 255), 2.0f);
-    dl->AddLine(ImVec2(x1, cp0.y), ImVec2(x1, cp1.y), IM_COL32(255, 220, 140, 255), 2.0f);
+    if (x1 - x0 < 3.0f) return false;
+    a = ImVec2(x0, cp0.y);
+    b = ImVec2(x1, cp1.y);
+    owner = (clips[clip].track <= clips[other].track) ? clip : other;
+    if (!FxKnownClip(owner)) owner = FxKnownClip(clip) ? clip : other;
+    return owner >= 0;
+}
+
+static void DrawTransitionMark(ImDrawList* dl, ImVec2 cp0, ImVec2 cp1, int clip) {
+    if (!dl) return;
+    ImVec2 a, b;
+    int owner = -1;
+    if (!TransitionMarkBox(clip, cp0, cp1, a, b, owner)) return;
+    bool on = owner == selectedFx;
+    dl->AddRectFilled(a, b, on ? IM_COL32(255, 210, 90, 180) : IM_COL32(255, 168, 32, 120));
+    dl->AddLine(ImVec2(a.x, a.y), ImVec2(a.x, b.y), IM_COL32(255, 220, 140, 255), 2.0f);
+    dl->AddLine(ImVec2(b.x, a.y), ImVec2(b.x, b.y), IM_COL32(255, 220, 140, 255), 2.0f);
+    if (on) dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), 0.0f, 0, 2.0f);
 }
 
 int OverlapPartner(int i) {
@@ -12601,7 +12624,13 @@ int main(int argc, char* argv[]) {
                 if ((event.key.keysym.sym == SDLK_DELETE || event.key.keysym.sym == SDLK_BACKSPACE) && !io.WantTextInput) {
                     bool clipsOn = selectedClip >= 0 || !selection.empty();
                     bool subsOn = selectedSub >= 0 || !subSelection.empty();
-                    if (selectedBus >= 0 && selectedBus < (int)bus.size()) {
+                    if (selectedFx >= 0 && selectedFx < (int)clips.size() && FxKnownClip(selectedFx)) {
+                        int other = FxPartner(selectedFx);
+                        clips[selectedFx].fxOut.clear();
+                        if (other >= 0 && other < (int)clips.size()) clips[other].fxOut.clear();
+                        selectedFx = -1;
+                        previewStatus = "Transition removed";
+                    } else if (selectedBus >= 0 && selectedBus < (int)bus.size()) {
                         bus.erase(bus.begin() + selectedBus);
                         if (contextBus == selectedBus) contextBus = -1;
                         else if (contextBus > selectedBus) contextBus--;
@@ -12631,6 +12660,8 @@ int main(int argc, char* argv[]) {
                             if (id < 0 || id >= (int)clips.size()) continue;
                             if (fxEdit == id) fxEdit = -1;
                             else if (fxEdit > id) fxEdit--;
+                            if (selectedFx == id) selectedFx = -1;
+                            else if (selectedFx > id) selectedFx--;
                             if (contextClip == id) contextClip = -1;
                             else if (contextClip > id) contextClip--;
                             clips.erase(clips.begin() + id);
@@ -13837,6 +13868,13 @@ int main(int argc, char* argv[]) {
                     if (onArrow) {
                         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                         ImGui::SetTooltip(open ? "Close audio" : "Audio");
+                    } else if (t < 3) {
+                        ImVec2 fa, fb;
+                        int owner = -1;
+                        if (TransitionMarkBox(i, cp0, cp1, fa, fb, owner) && ImGui::IsMouseHoveringRect(fa, fb)) {
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                            ImGui::SetTooltip("Transition — Delete removes it");
+                        } else if (edge) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
                     } else if (edge) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
                     if (!audioLane && !onArrow && edge && my < wp0.y && ImGui::IsKeyDown(ImGuiKey_LeftShift)) ImGui::SetTooltip("Opacity");
                     bool volEdge = edge && (audioLane || (open && my >= wp0.y));
@@ -13865,6 +13903,23 @@ int main(int argc, char* argv[]) {
                     if (!ImGui::IsMouseHoveringRect(cp0, hit1) || TimelinePointerBusy()) continue;
                     if (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) || ImGui::IsMouseDoubleClicked(0)) ateClip = true;
                     ImVec2 mouse = ImGui::GetMousePos();
+                    if (t < 3) {
+                        ImVec2 fa, fb;
+                        int owner = -1;
+                        if (TransitionMarkBox(i, cp0, cp1, fa, fb, owner) && ImGui::IsMouseHoveringRect(fa, fb)) {
+                            if (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1)) {
+                                ClearLaneRivals();
+                                selection.clear();
+                                selectedClip = -1;
+                                contextClip = -1;
+                                selectedSub = -1;
+                                subSelection.clear();
+                                selectedFx = owner;
+                                previewStatus = "Transition — Delete removes it";
+                                break;
+                            }
+                        }
+                    }
                     bool onArrow = t < 3 && AudioArrowHit(cp0, cp1, mouse);
                     bool onStrip = !audioLane && open && mouse.y >= wp0.y;
                     bool volHere = audioLane || onStrip;
