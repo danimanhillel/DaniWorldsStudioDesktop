@@ -191,6 +191,7 @@ struct TitleCard {
     int face = 3;
     int scriptLine = 0;
     float typeScale = 1.0f;
+    float rot = 0.0f;
     int anim = -1;
     int animDir = 0;
     float animSpeed = 1.0f;
@@ -387,6 +388,8 @@ float titlesOriginX = 0.0f;
 ImVec4 titlePanelRect(0, 0, 0, 0);
 ImVec4 animPanelRect(0, 0, 0, 0);
 ImVec4 titleHit(0, 0, 0, 0);
+float titleHitRot = 0.0f;
+ImVec2 titleHitPivot(0, 0);
 char titleBuf[2][256] = {};
 int titleBufChars[2] = {};
 bool titleArm[2] = {};
@@ -5307,16 +5310,65 @@ static void BurnSubtitles(uint8_t* canvas, int cw, int ch, float t) {
     }
 }
 
-static void FillBar(uint8_t* canvas, int cw, int ch, int x0, int y0, int x1, int y1, float alpha) {
+static void TurnedBounds(float x0, float y0, float x1, float y1, float pivotX, float pivotY, float cs, float sn,
+                         int& ix0, int& iy0, int& ix1, int& iy1) {
+    float xs[4] = {x0, x1, x1, x0};
+    float ys[4] = {y0, y0, y1, y1};
+    float minx = xs[0], maxx = xs[0], miny = ys[0], maxy = ys[0];
+    for (int i = 0; i < 4; i++) {
+        float dx = xs[i] - pivotX;
+        float dy = ys[i] - pivotY;
+        float rx = pivotX + dx * cs - dy * sn;
+        float ry = pivotY + dx * sn + dy * cs;
+        if (rx < minx) minx = rx;
+        if (rx > maxx) maxx = rx;
+        if (ry < miny) miny = ry;
+        if (ry > maxy) maxy = ry;
+    }
+    ix0 = (int)std::floor(minx);
+    iy0 = (int)std::floor(miny);
+    ix1 = (int)std::ceil(maxx);
+    iy1 = (int)std::ceil(maxy);
+}
+
+static void FillBar(uint8_t* canvas, int cw, int ch, int x0, int y0, int x1, int y1, float alpha,
+                    float pivotX = 0.0f, float pivotY = 0.0f, float rad = 0.0f) {
     if (!canvas || alpha <= 0.01f) return;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > cw) x1 = cw;
-    if (y1 > ch) y1 = ch;
-    for (int y = y0; y < y1; y++) {
-        uint8_t* row = canvas + ((size_t)y * (size_t)cw) * 4;
-        for (int x = x0; x < x1; x++) {
-            uint8_t* d = row + (size_t)x * 4;
+    if (std::fabs(rad) <= 0.0008f) {
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > cw) x1 = cw;
+        if (y1 > ch) y1 = ch;
+        for (int y = y0; y < y1; y++) {
+            uint8_t* row = canvas + ((size_t)y * (size_t)cw) * 4;
+            for (int x = x0; x < x1; x++) {
+                uint8_t* d = row + (size_t)x * 4;
+                d[0] = (uint8_t)std::lround(8 * alpha + d[0] * (1.0f - alpha));
+                d[1] = (uint8_t)std::lround(10 * alpha + d[1] * (1.0f - alpha));
+                d[2] = (uint8_t)std::lround(14 * alpha + d[2] * (1.0f - alpha));
+            }
+        }
+        return;
+    }
+    float fx0 = (float)x0, fy0 = (float)y0, fx1 = (float)x1, fy1 = (float)y1;
+    if (fx1 < fx0) { float s = fx0; fx0 = fx1; fx1 = s; }
+    if (fy1 < fy0) { float s = fy0; fy0 = fy1; fy1 = s; }
+    float cs = std::cos(rad);
+    float sn = std::sin(rad);
+    int ix0, iy0, ix1, iy1;
+    TurnedBounds(fx0, fy0, fx1, fy1, pivotX, pivotY, cs, sn, ix0, iy0, ix1, iy1);
+    for (int y = iy0; y < iy1; y++) {
+        if (y < 0 || y >= ch) continue;
+        for (int x = ix0; x < ix1; x++) {
+            if (x < 0 || x >= cw) continue;
+            float px = (float)x + 0.5f;
+            float py = (float)y + 0.5f;
+            float dx = (px - pivotX) * cs + (py - pivotY) * sn;
+            float dy = -(px - pivotX) * sn + (py - pivotY) * cs;
+            float lx = pivotX + dx;
+            float ly = pivotY + dy;
+            if (lx < fx0 || lx >= fx1 || ly < fy0 || ly >= fy1) continue;
+            uint8_t* d = canvas + ((size_t)y * (size_t)cw + (size_t)x) * 4;
             d[0] = (uint8_t)std::lround(8 * alpha + d[0] * (1.0f - alpha));
             d[1] = (uint8_t)std::lround(10 * alpha + d[1] * (1.0f - alpha));
             d[2] = (uint8_t)std::lround(14 * alpha + d[2] * (1.0f - alpha));
@@ -5521,7 +5573,8 @@ static void TitlePaintCpu(uint8_t* canvas, int cw, int ch, int face, float size,
 }
 
 static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, float x1, float y1,
-                          float weight, int rule, int frame, int motif, const float col[3], const float edgeCol[3], float fade = 1.0f) {
+                          float weight, int rule, int frame, int motif, const float col[3], const float edgeCol[3], float fade = 1.0f,
+                          float pivotX = 0.0f, float pivotY = 0.0f, float rad = 0.0f) {
     if (!canvas || (!rule && !frame && !motif) || !col) return;
     if (fade < 0.0f) fade = 0.0f;
     if (fade > 1.0f) fade = 1.0f;
@@ -5533,18 +5586,42 @@ static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, f
     unsigned char eg = UnitByte(edgeCol ? edgeCol[1] : col[1]);
     unsigned char eb = UnitByte(edgeCol ? edgeCol[2] : col[2]);
     float t = weight < 1.0f ? 1.0f : weight;
+    bool turn = std::fabs(rad) > 0.0008f;
+    float cs = turn ? std::cos(rad) : 1.0f;
+    float sn = turn ? std::sin(rad) : 0.0f;
     auto solid = [&](float ax, float ay, float bx, float by, unsigned char r, unsigned char gv, unsigned char b, float a) {
         a *= fade;
-        int ix0 = (int)std::floor(ax < bx ? ax : bx);
-        int iy0 = (int)std::floor(ay < by ? ay : by);
-        int ix1 = (int)std::ceil(ax > bx ? ax : bx);
-        int iy1 = (int)std::ceil(ay > by ? ay : by);
-        if (ix1 <= ix0) ix1 = ix0 + 1;
-        if (iy1 <= iy0) iy1 = iy0 + 1;
+        if (ax > bx) { float s = ax; ax = bx; bx = s; }
+        if (ay > by) { float s = ay; ay = by; by = s; }
+        if (!turn) {
+            int ix0 = (int)std::floor(ax);
+            int iy0 = (int)std::floor(ay);
+            int ix1 = (int)std::ceil(bx);
+            int iy1 = (int)std::ceil(by);
+            if (ix1 <= ix0) ix1 = ix0 + 1;
+            if (iy1 <= iy0) iy1 = iy0 + 1;
+            for (int yy = iy0; yy < iy1; yy++) {
+                if (yy < 0 || yy >= ch) continue;
+                for (int xx = ix0; xx < ix1; xx++) {
+                    if (xx < 0 || xx >= cw) continue;
+                    BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, gv, b, a);
+                }
+            }
+            return;
+        }
+        int ix0, iy0, ix1, iy1;
+        TurnedBounds(ax, ay, bx, by, pivotX, pivotY, cs, sn, ix0, iy0, ix1, iy1);
         for (int yy = iy0; yy < iy1; yy++) {
             if (yy < 0 || yy >= ch) continue;
             for (int xx = ix0; xx < ix1; xx++) {
                 if (xx < 0 || xx >= cw) continue;
+                float px = (float)xx + 0.5f;
+                float py = (float)yy + 0.5f;
+                float dx = (px - pivotX) * cs + (py - pivotY) * sn;
+                float dy = -(px - pivotX) * sn + (py - pivotY) * cs;
+                float lx = pivotX + dx;
+                float ly = pivotY + dy;
+                if (lx < ax || lx >= bx || ly < ay || ly >= by) continue;
                 BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, gv, b, a);
             }
         }
@@ -5552,17 +5629,38 @@ static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, f
     auto diamond = [&](float cx, float cy, float s, unsigned char r, unsigned char gv, unsigned char b, float a) {
         a *= fade;
         if (s < 0.5f) return;
-        int ix0 = (int)std::floor(cx - s);
-        int iy0 = (int)std::floor(cy - s);
-        int ix1 = (int)std::ceil(cx + s);
-        int iy1 = (int)std::ceil(cy + s);
+        if (!turn) {
+            int ix0 = (int)std::floor(cx - s);
+            int iy0 = (int)std::floor(cy - s);
+            int ix1 = (int)std::ceil(cx + s);
+            int iy1 = (int)std::ceil(cy + s);
+            for (int yy = iy0; yy <= iy1; yy++) {
+                if (yy < 0 || yy >= ch) continue;
+                for (int xx = ix0; xx <= ix1; xx++) {
+                    if (xx < 0 || xx >= cw) continue;
+                    float dx = std::fabs((float)xx + 0.5f - cx) / s;
+                    float dy = std::fabs((float)yy + 0.5f - cy) / s;
+                    if (dx + dy <= 1.0f)
+                        BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, gv, b, a);
+                }
+            }
+            return;
+        }
+        int ix0, iy0, ix1, iy1;
+        TurnedBounds(cx - s, cy - s, cx + s, cy + s, pivotX, pivotY, cs, sn, ix0, iy0, ix1, iy1);
         for (int yy = iy0; yy <= iy1; yy++) {
             if (yy < 0 || yy >= ch) continue;
             for (int xx = ix0; xx <= ix1; xx++) {
                 if (xx < 0 || xx >= cw) continue;
-                float dx = std::fabs((float)xx + 0.5f - cx) / s;
-                float dy = std::fabs((float)yy + 0.5f - cy) / s;
-                if (dx + dy <= 1.0f)
+                float px = (float)xx + 0.5f;
+                float py = (float)yy + 0.5f;
+                float dx = (px - pivotX) * cs + (py - pivotY) * sn;
+                float dy = -(px - pivotX) * sn + (py - pivotY) * cs;
+                float lx = pivotX + dx;
+                float ly = pivotY + dy;
+                float ux = std::fabs(lx - cx) / s;
+                float uy = std::fabs(ly - cy) / s;
+                if (ux + uy <= 1.0f)
                     BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, gv, b, a);
             }
         }
@@ -5705,7 +5803,11 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
         if (block < 1.0f) continue;
         float ax = (card.x + mv.ox * 0.5f) * (float)cw;
         float ay = (card.y + mv.oy * 0.5f) * (float)ch;
-        float rad = mv.rot * 0.01745329252f;
+        float lay = card.rot;
+        if (lay < -180.0f) lay = -180.0f;
+        if (lay > 180.0f) lay = 180.0f;
+        float layRad = lay * 0.01745329252f;
+        float rad = (mv.rot + lay) * 0.01745329252f;
         float y = ay - block * 0.5f;
         float mainW = main.empty() ? 0.0f : TitleWidth(card.face, place.size, main, place.track);
         float subW = under.empty() ? 0.0f : TitleWidth(subFace, subSize, under, 0.0f);
@@ -5718,7 +5820,7 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
                 x0 = (int)(ax - widest * 0.5f - place.size * 0.55f);
                 x1 = (int)(ax + widest * 0.5f + place.size * 0.55f);
             }
-            FillBar(canvas, cw, ch, x0, (int)(y - place.size * 0.2f), x1, (int)(y + block + place.size * 0.15f), 0.72f * mv.alpha);
+            FillBar(canvas, cw, ch, x0, (int)(y - place.size * 0.2f), x1, (int)(y + block + place.size * 0.15f), 0.72f * mv.alpha, ax, ay, layRad);
         }
         float markX0 = left - place.size * 0.28f;
         float markX1 = left + widest + place.size * 0.28f;
@@ -5729,7 +5831,7 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
         float markY0 = y - place.size * 0.08f;
         float markY1 = y + block - place.size * 0.02f;
         if (place.rule || place.frame || place.motif)
-            TitleMarksCpu(canvas, cw, ch, markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, place.motif, card.fill, card.edge, mv.alpha);
+            TitleMarksCpu(canvas, cw, ch, markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, place.motif, card.fill, card.edge, mv.alpha, ax, ay, layRad);
         auto one = [&](const std::string& s, int face, float sz, float yy, float track) {
             if (s.empty()) return;
             float w = TitleWidth(face, sz, s, track);
@@ -8216,6 +8318,7 @@ void DrawPreviewSubs(ImVec2 pic0, ImVec2 pic1) {
 
 static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
     titleHit = ImVec4(0, 0, 0, 0);
+    titleHitRot = 0.0f;
     if (pic1.x - pic0.x < 20.0f || pic1.y - pic0.y < 20.0f) return;
     bool any = false;
     for (const auto& card : titles) {
@@ -8280,6 +8383,16 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
         float subW = under.empty() ? 0.0f : TitleWidth(subFace, subSize, under, 0.0f);
         float widest = std::max(mainW, subW);
         float left = place.align == 1 ? ax : ax - widest * 0.5f;
+        float lay = card.rot;
+        if (lay < -180.0f) lay = -180.0f;
+        if (lay > 180.0f) lay = 180.0f;
+        bool layTurn = std::fabs(lay) > 0.05f;
+        if (layTurn) {
+            glPushMatrix();
+            glTranslatef(ax, ay, 0.0f);
+            glRotatef(lay, 0.0f, 0.0f, 1.0f);
+            glTranslatef(-ax, -ay, 0.0f);
+        }
         if (place.bar) {
             glDisable(GL_TEXTURE_2D);
             glColor4f(0.03f, 0.04f, 0.05f, 0.72f * mv.alpha);
@@ -8342,6 +8455,8 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
             float y0 = top - 6.0f;
             float y1 = top + block + 6.0f;
             titleHit = ImVec4(x0, y0, x1, y1);
+            titleHitRot = lay;
+            titleHitPivot = ImVec2(ax, ay);
             glDisable(GL_TEXTURE_2D);
             glColor3f(1, 1, 1);
             glLineWidth(1.5f);
@@ -8351,6 +8466,7 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
         }
+        if (layTurn) glPopMatrix();
     }
     glPopMatrix();
     glMatrixMode(GL_PROJECTION);
@@ -8360,6 +8476,19 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
     glDisable(GL_BLEND);
     glDisable(GL_TEXTURE_2D);
     glDisable(GL_SCISSOR_TEST);
+}
+
+static bool TitleWordsHit(const ImVec2& m) {
+    if (titleHit.z <= titleHit.x || titleHit.w <= titleHit.y) return false;
+    float rad = titleHitRot * 0.01745329252f;
+    if (std::fabs(rad) <= 0.0008f) return RectHit(titleHit, m);
+    float cs = std::cos(rad);
+    float sn = std::sin(rad);
+    float dx = m.x - titleHitPivot.x;
+    float dy = m.y - titleHitPivot.y;
+    float lx = titleHitPivot.x + dx * cs + dy * sn;
+    float ly = titleHitPivot.y - dx * sn + dy * cs;
+    return RectHit(titleHit, ImVec2(lx, ly));
 }
 
 static void UpdateTitlePlace() {
@@ -8383,7 +8512,7 @@ static void UpdateTitlePlace() {
         card.y = ny;
     } else if (!ImGui::IsMouseDown(0)) {
         titlePosDrag = false;
-    } else if (ImGui::IsMouseClicked(0) && !ImGui::GetIO().WantTextInput && RectHit(titleHit, m)) {
+    } else if (ImGui::IsMouseClicked(0) && !ImGui::GetIO().WantTextInput && TitleWordsHit(m)) {
         titlePosDrag = true;
     }
 }
@@ -10680,6 +10809,8 @@ bool SaveProject(const std::string& path) {
             card.edgeAmt, card.shade, card.face, card.scriptLine, a.c_str(), b.c_str(), card.typeScale);
         if (card.anim >= 0)
             fprintf(f, "\t%d %d %.3f %d %.3f %.3f", card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin);
+        if (std::fabs(card.rot) > 0.05f)
+            fprintf(f, "\tR%.2f", card.rot);
         fputc('\n', f);
     }
     fclose(f);
@@ -10822,7 +10953,7 @@ static std::string EditSignature(const EditSnap& e) {
           << card.fill[0] << '\t' << card.fill[1] << '\t' << card.fill[2] << '\t'
           << card.edge[0] << '\t' << card.edge[1] << '\t' << card.edge[2] << '\t'
           << card.edgeAmt << '\t' << card.shade << '\t' << card.face << '\t' << card.scriptLine << '\t'
-          << card.typeScale << '\t' << card.anim << '\t' << card.animDir << '\t' << card.animSpeed << '\t'
+          << card.typeScale << '\t' << card.rot << '\t' << card.anim << '\t' << card.animDir << '\t' << card.animSpeed << '\t'
           << card.animOut << '\t' << card.animZoom << '\t' << card.animSpin << '\n';
     o << e.overlays.size() << '\n';
     for (const auto& fx : e.overlays) {
@@ -11346,24 +11477,40 @@ bool LoadProject(const std::string& path) {
                         }
                         const char* tab3 = strchr(scaleTxt, '\t');
                         if (tab3 && tab3[1]) {
-                            int ak = -1, ad = 0, ao = 1;
-                            float aspd = 1.0f, az = 1.0f, ar = 0.0f;
-                            if (sscanf(tab3 + 1, "%d %d %f %d %f %f", &ak, &ad, &aspd, &ao, &az, &ar) >= 1
-                                && ak >= 0 && ak < kAnimCount) {
-                                card.anim = ak;
-                                if (ad < 0) ad = 0;
-                                if (ad > 3) ad = 3;
-                                card.animDir = ad;
-                                if (aspd < 0.25f) aspd = 0.25f;
-                                if (aspd > 3.0f) aspd = 3.0f;
-                                card.animSpeed = aspd;
-                                card.animOut = ao ? 1 : 0;
-                                if (az < 0.2f) az = 0.2f;
-                                if (az > 2.5f) az = 2.5f;
-                                card.animZoom = az;
-                                if (ar < -360.0f) ar = -360.0f;
-                                if (ar > 360.0f) ar = 360.0f;
-                                card.animSpin = ar;
+                            const char* motion = tab3 + 1;
+                            const char* rotTxt = nullptr;
+                            if (motion[0] == 'R' || motion[0] == 'r') {
+                                rotTxt = motion;
+                            } else {
+                                int ak = -1, ad = 0, ao = 1;
+                                float aspd = 1.0f, az = 1.0f, ar = 0.0f;
+                                if (sscanf(motion, "%d %d %f %d %f %f", &ak, &ad, &aspd, &ao, &az, &ar) >= 1
+                                    && ak >= 0 && ak < kAnimCount) {
+                                    card.anim = ak;
+                                    if (ad < 0) ad = 0;
+                                    if (ad > 3) ad = 3;
+                                    card.animDir = ad;
+                                    if (aspd < 0.25f) aspd = 0.25f;
+                                    if (aspd > 3.0f) aspd = 3.0f;
+                                    card.animSpeed = aspd;
+                                    card.animOut = ao ? 1 : 0;
+                                    if (az < 0.2f) az = 0.2f;
+                                    if (az > 2.5f) az = 2.5f;
+                                    card.animZoom = az;
+                                    if (ar < -360.0f) ar = -360.0f;
+                                    if (ar > 360.0f) ar = 360.0f;
+                                    card.animSpin = ar;
+                                }
+                                const char* tab4 = strchr(motion, '\t');
+                                if (tab4 && tab4[1]) rotTxt = tab4 + 1;
+                            }
+                            if (rotTxt && (rotTxt[0] == 'R' || rotTxt[0] == 'r')) {
+                                float rv = 0.0f;
+                                if (sscanf(rotTxt + 1, "%f", &rv) == 1) {
+                                    if (rv < -180.0f) rv = -180.0f;
+                                    if (rv > 180.0f) rv = 180.0f;
+                                    card.rot = rv;
+                                }
                             }
                         }
                     }
@@ -14224,6 +14371,9 @@ int main(int argc, char* argv[]) {
                 ImGui::SliderFloat("Size", &card.typeScale, 0.35f, 2.5f, "%.2f");
                 if (card.typeScale < 0.35f) card.typeScale = 0.35f;
                 if (card.typeScale > 2.5f) card.typeScale = 2.5f;
+                ImGui::SliderFloat("Rotate", &card.rot, -180.0f, 180.0f, "%.0f");
+                if (card.rot < -180.0f) card.rot = -180.0f;
+                if (card.rot > 180.0f) card.rot = 180.0f;
                 if (card.face < 0 || card.face > 3) card.face = 0;
                 ImGui::TextUnformatted("Face");
                 ImGui::RadioButton("Serif", &card.face, 0);
