@@ -4082,28 +4082,16 @@ static void DrawCinemaPreview() {
         return;
     }
     ImGuiWindowFlags dimFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
-        | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing
+        | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoInputs
         | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(dio.DisplaySize);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0.78f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin("##previewdim", nullptr, dimFlags);
-    bool dimClick = false;
-    if (ImGui::GetFrameCount() != cinemaArm) {
-        ImVec2 dimAvail = ImGui::GetContentRegionAvail();
-        ImGui::InvisibleButton("dim", ImVec2(std::max(1.0f, dimAvail.x), std::max(1.0f, dimAvail.y)));
-        dimClick = ImGui::IsItemClicked(0);
-    }
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
-    if (dimClick) {
-        previewCinema = false;
-        previewScrub = false;
-        cinemaRect = ImVec4(0, 0, 0, 0);
-        return;
-    }
     float side = dio.DisplaySize.x * 0.10f;
     float top = std::max(28.0f, dio.DisplaySize.y * 0.045f);
     if (side < 24.0f) side = 24.0f;
@@ -4111,10 +4099,11 @@ static void DrawCinemaPreview() {
     ImVec2 sz(std::max(320.0f, dio.DisplaySize.x - side * 2.0f), std::max(240.0f, dio.DisplaySize.y - top * 2.0f));
     ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
     ImGui::SetNextWindowSize(sz, ImGuiCond_Always);
+    ImGui::SetNextWindowFocus();
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.07f, 0.08f, 1.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
     ImGuiWindowFlags stageFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
-        | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBringToFrontOnFocus;
+        | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
     ImGui::Begin("##previewstage", nullptr, stageFlags);
     ImVec2 w0 = ImGui::GetWindowPos();
     ImVec2 ws = ImGui::GetWindowSize();
@@ -4169,11 +4158,12 @@ static void DrawCinemaPreview() {
     cinemaScrub0 = s0;
     cinemaScrub1 = s1;
     cinemaSpan = span;
-    if (ImGui::IsItemActive() && ImGui::IsMouseDown(0)) {
+    bool inScrub = ImGui::IsMouseHoveringRect(s0, s1, false);
+    if (inScrub && ImGui::IsMouseClicked(0)) previewScrub = true;
+    if (previewScrub && ImGui::IsMouseDown(0)) {
         float u = (ImGui::GetMousePos().x - s0.x) / std::max(1.0f, s1.x - s0.x);
         if (u < 0) u = 0;
         if (u > 1) u = 1;
-        previewScrub = true;
         SeekShown(u * span);
     } else if (!ImGui::IsMouseDown(0)) {
         previewScrub = false;
@@ -4198,7 +4188,7 @@ static void DrawCinemaPreview() {
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
-    if (closeNow) {
+    if (closeNow || (ImGui::GetFrameCount() != cinemaArm && ImGui::IsMouseClicked(0) && !RectHit(cinemaRect, ImGui::GetMousePos()))) {
         previewCinema = false;
         previewScrub = false;
         cinemaRect = ImVec4(0, 0, 0, 0);
@@ -7016,6 +7006,7 @@ static bool ForeignName(const char* n) {
 bool TimelinePointerBusy() {
     if (panelPointerLock) return true;
     ImVec2 m = ImGui::GetMousePos();
+    if (previewCinema && RectHit(cinemaRect, m)) return true;
     auto inside = [&](const ImVec4& r) {
         return r.z > r.x + 1.0f && m.x >= r.x - 8.0f && m.y >= r.y - 8.0f && m.x <= r.z + 8.0f && m.y <= r.w + 8.0f;
     };

@@ -110,5 +110,6 @@ ripple insert, or panels-above-timeline.
 - A button under the preview (four arrows) opens a large preview. The editor
   dims, and the window is the screen minus about 10% on each side. Close is
   at the top right. The playback buttons and a drag scrubber sit under the
-  picture. Escape closes that window only and does not quit the app. The
-  picture is drawn again after the floating windows, or their repaint covers it.
+  picture, and that window is focused so those controls receive the mouse.
+  Escape closes that window only and does not quit the app. The picture is
+  drawn again after the floating windows, or their repaint covers it.
