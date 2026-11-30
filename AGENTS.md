@@ -108,6 +108,7 @@ ripple insert, or panels-above-timeline.
   source). An empty click unselects only when more than one object is
   selected. Dropping an effect does not open its side panel.
 - A button under the preview (four arrows) opens a large preview. The editor
-  dims, and the window is the screen minus about 10% on each side. The same
-  playback buttons sit under the picture, and under those a drag scrubber
-  moves the playhead. That is the only time the preview scissor moves.
+  dims, and the window is the screen minus about 10% on each side. Close is
+  at the top right. The playback buttons and a drag scrubber sit under the
+  picture. Escape closes that window only and does not quit the app. The
+  picture is drawn again after the floating windows, or their repaint covers it.

@@ -4119,14 +4119,23 @@ static void DrawCinemaPreview() {
     ImVec2 w0 = ImGui::GetWindowPos();
     ImVec2 ws = ImGui::GetWindowSize();
     cinemaRect = ImVec4(w0.x, w0.y, w0.x + ws.x, w0.y + ws.y);
-    float scrubH = 34.0f;
-    float btnH = 40.0f;
-    float gap = 8.0f;
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    float picH = avail.y - scrubH - btnH - gap * 2.0f;
-    if (picH < 40.0f) picH = 40.0f;
-    ImGui::InvisibleButton("stage", ImVec2(std::max(10.0f, avail.x), picH));
+    ImVec2 origin = ImGui::GetCursorScreenPos();
+    float innerW = std::max(10.0f, ImGui::GetContentRegionAvail().x);
+    float innerH = std::max(10.0f, ImGui::GetContentRegionAvail().y);
+    const float headerH = 40.0f;
+    const float controlsH = 40.0f;
+    const float scrubH = 28.0f;
+    const float gap = 6.0f;
+    float footerH = controlsH + scrubH + gap * 2.0f;
+    float picH = innerH - headerH - footerH;
+    if (picH < 48.0f) picH = 48.0f;
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(ImVec2(w0.x, w0.y), ImVec2(w0.x + ws.x, origin.y + headerH), IM_COL32(22, 22, 26, 255));
+    ImGui::SetCursorScreenPos(ImVec2(origin.x + innerW - 96.0f, origin.y));
+    bool closeNow = ImGui::Button("Close", ImVec2(96.0f, 32.0f));
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Close large preview");
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + headerH));
+    ImGui::InvisibleButton("stage", ImVec2(innerW, picH));
     ImVec2 p0 = ImGui::GetItemRectMin();
     ImVec2 p1 = ImGui::GetItemRectMax();
     dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 255));
@@ -4137,30 +4146,24 @@ static void DrawCinemaPreview() {
     dl->AddRect(previewFrameMin, previewFrameMax, IM_COL32(230, 230, 230, 255), 0.0f, 0, 2.0f);
     if (previewStatus == "No video")
         dl->AddText(ImVec2(p0.x + 12, p0.y + 12), IM_COL32(140, 140, 140, 255), "No video on timeline");
-    ImGui::Dummy(ImVec2(1.0f, gap));
-    float rowX = ImGui::GetCursorPosX();
-    float rowW = ImGui::GetContentRegionAvail().x;
-    if (PreviewSizeButton("cinemaoff", true)) {
-        previewCinema = false;
-        previewScrub = false;
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Close large preview");
-    ImGui::SameLine();
+    float controlsY = origin.y + headerH + picH + gap;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, controlsY));
     {
         float buttonsW = 40.0f * 5.0f + ImGui::GetStyle().ItemSpacing.x * 4.0f + 86.0f;
-        float left = (rowW - buttonsW) * 0.5f;
-        if (left < 46.0f) left = 46.0f;
-        ImGui::SetCursorPosX(rowX + left);
+        float left = (innerW - buttonsW) * 0.5f;
+        if (left < 0.0f) left = 0.0f;
+        ImGui::SetCursorScreenPos(ImVec2(origin.x + left, controlsY));
     }
     DrawPlaybackButtons();
-    ImGui::Dummy(ImVec2(1.0f, 4.0f));
+    float scrubY = controlsY + controlsH + gap;
+    ImGui::SetCursorScreenPos(ImVec2(origin.x, scrubY));
     float span = 8.0f;
     for (const auto& c : clips) span = std::max(span, c.startTime + c.duration);
     for (const auto& b : bus) span = std::max(span, b.start + b.duration);
     for (const auto& s : subs) span = std::max(span, s.start + s.duration);
     for (const auto& o : gOverlays) span = std::max(span, o.start + o.duration);
     if (currentTime + 0.5f > span) span = currentTime + 0.5f;
-    ImGui::InvisibleButton("##cinescrub", ImVec2(std::max(10.0f, ImGui::GetContentRegionAvail().x), 28.0f));
+    ImGui::InvisibleButton("##cinescrub", ImVec2(innerW, scrubH));
     ImVec2 s0 = ImGui::GetItemRectMin();
     ImVec2 s1 = ImGui::GetItemRectMax();
     cinemaScrub0 = s0;
@@ -4195,6 +4198,11 @@ static void DrawCinemaPreview() {
     ImGui::End();
     ImGui::PopStyleVar();
     ImGui::PopStyleColor();
+    if (closeNow) {
+        previewCinema = false;
+        previewScrub = false;
+        cinemaRect = ImVec4(0, 0, 0, 0);
+    }
 }
 
 static void DrawThumb(ImDrawList* dl, ImVec2 p0, ImVec2 p1, ImVec2 c0, ImVec2 c1, GLuint tex, int tw, int th) {
@@ -4521,9 +4529,33 @@ static void RenderFloatingOnTop() {
         if (!w || !w->Active || w->Hidden || w->DrawList->VtxBuffer.Size <= 0) continue;
         if (w->Flags & ImGuiWindowFlags_ChildWindow) continue;
         if (strcmp(w->Name, "Editor") == 0) continue;
+        if (strcmp(w->Name, "##previewdim") == 0 || strcmp(w->Name, "##previewstage") == 0) continue;
         data.CmdLists.push_back(w->DrawList);
         data.TotalVtxCount += w->DrawList->VtxBuffer.Size;
         data.TotalIdxCount += w->DrawList->IdxBuffer.Size;
+    }
+    data.CmdListsCount = data.CmdLists.Size;
+    if (data.CmdListsCount > 0) ImGui_ImplOpenGL3_RenderDrawData(&data);
+}
+
+static void RenderWindowOnTop(const char* name) {
+    ImGuiContext* ctx = ImGui::GetCurrentContext();
+    ImDrawData* src = ImGui::GetDrawData();
+    if (!ctx || !src || !name) return;
+    ImDrawData data;
+    data.Valid = true;
+    data.DisplayPos = src->DisplayPos;
+    data.DisplaySize = src->DisplaySize;
+    data.FramebufferScale = src->FramebufferScale;
+    data.OwnerViewport = src->OwnerViewport;
+    for (int i = 0; i < ctx->Windows.Size; i++) {
+        ImGuiWindow* w = ctx->Windows[i];
+        if (!w || !w->Active || w->Hidden || strcmp(w->Name, name) != 0) continue;
+        if (w->DrawList->VtxBuffer.Size <= 0) continue;
+        data.CmdLists.push_back(w->DrawList);
+        data.TotalVtxCount += w->DrawList->VtxBuffer.Size;
+        data.TotalIdxCount += w->DrawList->IdxBuffer.Size;
+        break;
     }
     data.CmdListsCount = data.CmdLists.Size;
     if (data.CmdListsCount > 0) ImGui_ImplOpenGL3_RenderDrawData(&data);
@@ -10045,7 +10077,6 @@ int main(int argc, char* argv[]) {
             ImGui_ImplSDL2_ProcessEvent(&event);
             if (event.type == SDL_QUIT) running = false;
             if (event.type == SDL_KEYDOWN) {
-                if (event.key.keysym.sym == SDLK_ESCAPE) running = false;
                 if (event.key.keysym.sym == SDLK_SPACE && !event.key.repeat && !io.WantTextInput && !subEditorOpen) {
 #ifdef HAVE_FFMPEG
                     if (!gExport.active) SetPlaying(!isPlaying);
@@ -12388,6 +12419,9 @@ int main(int argc, char* argv[]) {
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
 #ifdef HAVE_FFMPEG
+        auto blitPreview = [&]() {
+        glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
+        glDisable(GL_SCISSOR_TEST);
         ImVec2 view0 = previewFrameValid ? previewFrameMin : previewMin;
         ImVec2 view1 = previewFrameValid ? previewFrameMax : previewMax;
         fitValid = false;
@@ -12533,8 +12567,17 @@ int main(int argc, char* argv[]) {
             glMatrixMode(GL_MODELVIEW);
         }
         DrawXformChrome(topClip, previewPlate);
+        };
+        blitPreview();
 #endif
         RenderFloatingOnTop();
+#ifdef HAVE_FFMPEG
+        if (previewCinema) {
+            RenderWindowOnTop("##previewdim");
+            RenderWindowOnTop("##previewstage");
+            blitPreview();
+        }
+#endif
         if (undoRequest > 0) PerformUndo();
         else UndoTick();
         SDL_GL_SwapWindow(window);
