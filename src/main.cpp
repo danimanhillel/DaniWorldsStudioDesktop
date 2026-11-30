@@ -5001,7 +5001,7 @@ static float TitleWidth(int face, float size, const std::string& text, float tra
 
 static void TitleBlit(uint8_t* canvas, int cw, int ch, int face, float size, float x, float y,
                       const std::string& text, float track, float grow,
-                      unsigned char r, unsigned char g, unsigned char b, float opacity) {
+                      unsigned char cr, unsigned char cg, unsigned char cb, float opacity) {
     ImFont* want = FaceFont(face);
     if (!want || text.empty() || opacity < 0.004f) return;
     const char* p = text.c_str();
@@ -5009,16 +5009,16 @@ static void TitleBlit(uint8_t* canvas, int cw, int ch, int face, float size, flo
     while (*p) {
         unsigned cp = DecodeUtf8(p);
         ImFont* used = nullptr;
-        const ImFontGlyph* g = TakeGlyph(want, cp, used);
-        if (!g || !used || used->FontSize < 1.0f) { x += size * 0.5f; gap = true; continue; }
+        const ImFontGlyph* glyph = TakeGlyph(want, cp, used);
+        if (!glyph || !used || used->FontSize < 1.0f) { x += size * 0.5f; gap = true; continue; }
         if (gap) x += track * size;
         gap = true;
         float scale = size / used->FontSize;
-        StampGlyph(canvas, cw, ch, g,
-                   x + g->X0 * scale - grow, y + g->Y0 * scale - grow,
-                   x + g->X1 * scale + grow, y + g->Y1 * scale + grow,
-                   r, g, b, 0, 0, 0, 0.0f, opacity);
-        x += g->AdvanceX * scale;
+        StampGlyph(canvas, cw, ch, glyph,
+                   x + glyph->X0 * scale - grow, y + glyph->Y0 * scale - grow,
+                   x + glyph->X1 * scale + grow, y + glyph->Y1 * scale + grow,
+                   cr, cg, cb, 0, 0, 0, 0.0f, opacity);
+        x += glyph->AdvanceX * scale;
     }
 }
 

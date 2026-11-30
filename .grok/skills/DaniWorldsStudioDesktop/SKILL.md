@@ -90,7 +90,9 @@ new generator or a clean rebuild unless they ask.
 - Never name a variable `far`, `near`, or `small`. Windows headers `#define` them
   (`small` is `char` in `rpcndr.h`). `float small` became `float char` (`C2632`).
   `bool far = ...` became `bool = ...` (`C2513` at the old line 6367, fixed in
-  `18eff73` by renaming to `behind`).
+  `18eff73` by renaming to `behind`). Do not name a color channel `g` in a
+  function that also has a glyph pointer `g`. The glyph hides the channel and
+  `StampGlyph` then gets a pointer where it expects `unsigned char` (`C2664`).
 
 ## What the user decided
 
