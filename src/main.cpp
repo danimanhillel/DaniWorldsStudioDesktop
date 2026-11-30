@@ -138,6 +138,12 @@ struct Clip {
     float gradeShadow = 0.0f;
     float gradeGrain = 0.0f;
     float gradeSharp = 0.0f;
+    int anim = -1;
+    int animDir = 0;
+    float animSpeed = 1.0f;
+    int animOut = 1;
+    float animZoom = 1.0f;
+    float animSpin = 0.0f;
     ClipFx fx;
 };
 
@@ -185,6 +191,12 @@ struct TitleCard {
     int face = 3;
     int scriptLine = 0;
     float typeScale = 1.0f;
+    int anim = -1;
+    int animDir = 0;
+    float animSpeed = 1.0f;
+    int animOut = 1;
+    float animZoom = 1.0f;
+    float animSpin = 0.0f;
 };
 
 struct SubStyle {
@@ -368,8 +380,12 @@ float titleDragOff = 0.0f;
 bool titlePosDrag = false;
 bool titleEditorOpen = false;
 bool titlePanelHolds = false;
+bool animOpen = false;
+bool animPanelHolds = false;
+int animClip = -1;
 float titlesOriginX = 0.0f;
 ImVec4 titlePanelRect(0, 0, 0, 0);
+ImVec4 animPanelRect(0, 0, 0, 0);
 ImVec4 titleHit(0, 0, 0, 0);
 char titleBuf[2][256] = {};
 int titleBufChars[2] = {};
@@ -2518,7 +2534,7 @@ struct ExportSession {
     bool HoldFrame(ExpDec& d, double want, std::vector<uint8_t>& dst, int& rw, int& rh);
     bool HoldFrameView(ExpDec& d, double want, const uint8_t*& data, int& rw, int& rh);
     bool RifePair(int mediaId, double mediaT, float speed, std::vector<uint8_t>& out, int& rw, int& rh);
-    void BlitToCanvas(int idx, const Clip* place = nullptr, float cover = 1.0f);
+    void BlitToCanvas(int idx, const Clip* place = nullptr, float cover = 1.0f, float local = -1.0f);
 };
 
 void FitInside(int sw, int sh, int dw, int dh, int& ox, int& oy, int& fw, int& fh) {
@@ -2861,7 +2877,222 @@ bool ExportSession::RifePair(int mediaId, double mediaT, float speed, std::vecto
     return true;
 }
 
-void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover) {
+struct Motion {
+    float ox = 0.0f;
+    float oy = 0.0f;
+    float scale = 1.0f;
+    float rot = 0.0f;
+    float alpha = 1.0f;
+    float aspect = 1.0f;
+};
+
+static const int kAnimCount = 15;
+
+static const char* AnimName(int kind) {
+    static const char* names[] = {
+        "Drop", "Slide", "Bounce", "Fade Move", "Spin Zoom",
+        "Pop", "Swing", "Whip", "Rise", "Shrink",
+        "Flip", "Spiral", "Drift", "Punch", "Float"
+    };
+    if (kind >= 0 && kind < kAnimCount) return names[kind];
+    return "Motion";
+}
+
+static void AnimDefaults(int kind, int& dir, float& speed, int& fadeOut, float& zoom, float& spin) {
+    dir = 1;
+    speed = 1.0f;
+    fadeOut = 1;
+    zoom = 1.0f;
+    spin = 0.0f;
+    if (kind == 0) { dir = 2; fadeOut = 0; }
+    else if (kind == 1) { dir = 0; fadeOut = 0; }
+    else if (kind == 2) { fadeOut = 0; }
+    else if (kind == 4) { spin = 180.0f; }
+    else if (kind == 5) { fadeOut = 0; }
+    else if (kind == 6) { dir = 0; spin = 75.0f; fadeOut = 0; }
+    else if (kind == 7) { dir = 0; speed = 1.6f; fadeOut = 0; }
+    else if (kind == 8) { dir = 3; }
+    else if (kind == 9) { zoom = 1.7f; fadeOut = 0; }
+    else if (kind == 10) { spin = 20.0f; fadeOut = 0; }
+    else if (kind == 11) { spin = 360.0f; }
+    else if (kind == 12) { speed = 0.7f; }
+    else if (kind == 13) { zoom = 1.45f; fadeOut = 0; }
+}
+
+static void DirOf(int dir, float& dx, float& dy) {
+    dx = 0.0f;
+    dy = 0.0f;
+    if (dir == 0) dx = -1.15f;
+    else if (dir == 1) dx = 1.15f;
+    else if (dir == 2) dy = -1.15f;
+    else dy = 1.15f;
+}
+
+static float EaseOutCubic(float u) {
+    if (u < 0.0f) u = 0.0f;
+    if (u > 1.0f) u = 1.0f;
+    float k = 1.0f - u;
+    return 1.0f - k * k * k;
+}
+
+static float EaseOutBack(float u) {
+    if (u < 0.0f) u = 0.0f;
+    if (u > 1.0f) u = 1.0f;
+    const float c1 = 1.70158f;
+    const float c3 = c1 + 1.0f;
+    float k = u - 1.0f;
+    return 1.0f + c3 * k * k * k + c1 * k * k;
+}
+
+static void IntroSpan(float local, float dur, float speed, int fadeOut, float& raw, float& alpha) {
+    if (dur < 0.05f) dur = 0.05f;
+    if (speed < 0.25f) speed = 0.25f;
+    if (speed > 3.0f) speed = 3.0f;
+    if (local < 0.0f) local = 0.0f;
+    if (local > dur) local = dur;
+    float inDur = dur * (0.42f / speed);
+    if (inDur < 0.12f) inDur = 0.12f;
+    if (inDur > dur * 0.75f) inDur = dur * 0.75f;
+    float outDur = fadeOut ? inDur * 0.85f : 0.0f;
+    if (outDur > dur * 0.45f) outDur = dur * 0.45f;
+    if (inDur + outDur > dur) {
+        float fit = dur / (inDur + outDur);
+        inDur *= fit;
+        outDur *= fit;
+    }
+    raw = local >= inDur ? 1.0f : local / inDur;
+    if (raw < 0.0f) raw = 0.0f;
+    if (raw > 1.0f) raw = 1.0f;
+    alpha = 1.0f;
+    if (outDur > 0.02f && local > dur - outDur) {
+        float o = (local - (dur - outDur)) / outDur;
+        if (o < 0.0f) o = 0.0f;
+        if (o > 1.0f) o = 1.0f;
+        alpha = 1.0f - o;
+    }
+}
+
+static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, float spin, float local, float dur) {
+    Motion m;
+    if (kind < 0 || kind >= kAnimCount) return m;
+    if (dir < 0) dir = 0;
+    if (dir > 3) dir = 3;
+    if (zoom < 0.2f) zoom = 0.2f;
+    if (zoom > 2.5f) zoom = 2.5f;
+    if (spin > 360.0f) spin = 360.0f;
+    if (spin < -360.0f) spin = -360.0f;
+    float raw = 1.0f, alpha = 1.0f;
+    IntroSpan(local, dur, speed, fadeOut, raw, alpha);
+    float inU = EaseOutCubic(raw);
+    float hold = 1.0f - inU;
+    float dx = 0.0f, dy = 0.0f;
+    DirOf(dir, dx, dy);
+    if (kind == 0 || kind == 1 || kind == 3 || kind == 8) {
+        m.ox = dx * hold;
+        m.oy = dy * hold;
+        if (kind == 0) m.scale = 0.92f + 0.08f * inU;
+        if (kind == 8) m.scale = 0.96f + 0.04f * inU;
+        m.alpha = (kind == 1) ? alpha : inU * alpha;
+    } else if (kind == 2 || kind == 5) {
+        float b = EaseOutBack(raw);
+        m.scale = 0.05f + (zoom - 0.05f) * b;
+        m.alpha = (raw > 0.08f ? 1.0f : raw / 0.08f) * alpha;
+    } else if (kind == 4) {
+        m.scale = 0.05f + (zoom - 0.05f) * inU;
+        m.rot = spin * inU;
+        m.alpha = inU * alpha;
+    } else if (kind == 6) {
+        float sign = (dir == 1 || dir == 3) ? -1.0f : 1.0f;
+        m.rot = sign * spin * hold;
+        m.ox = dx * hold * 0.35f;
+        m.oy = dy * hold * 0.15f;
+        m.alpha = inU * alpha;
+    } else if (kind == 7) {
+        float wip = EaseOutBack(raw);
+        m.ox = dx * (1.0f - wip);
+        m.oy = dy * (1.0f - wip);
+        m.alpha = (raw > 0.05f ? 1.0f : raw / 0.05f) * alpha;
+    } else if (kind == 9) {
+        m.scale = zoom + (1.0f - zoom) * inU;
+        m.alpha = inU * alpha;
+    } else if (kind == 10) {
+        m.aspect = 0.05f + 0.95f * inU;
+        m.rot = spin * hold;
+        m.alpha = (raw > 0.04f ? 1.0f : 0.0f) * alpha;
+    } else if (kind == 11) {
+        m.scale = 0.05f + (zoom - 0.05f) * inU;
+        m.rot = spin * inU;
+        float ang = hold * 6.2831853f;
+        m.ox = std::cos(ang) * hold * 0.55f;
+        m.oy = std::sin(ang) * hold * 0.55f;
+        m.alpha = inU * alpha;
+    } else if (kind == 12) {
+        float u = EaseOutCubic(local / (dur < 0.05f ? 0.05f : dur));
+        m.ox = dx * (1.0f - u) * 0.65f;
+        m.oy = dy * (1.0f - u) * 0.65f;
+        float fin = (dur < 0.05f ? 0.05f : dur) * (0.22f / (speed < 0.25f ? 0.25f : speed));
+        if (fin < 0.1f) fin = 0.1f;
+        float inn = local >= fin ? 1.0f : local / fin;
+        m.alpha = inn * alpha;
+    } else if (kind == 13) {
+        float sc = zoom;
+        if (raw < 0.45f) sc = zoom + (0.92f - zoom) * (raw / 0.45f);
+        else sc = 0.92f + 0.08f * ((raw - 0.45f) / 0.55f);
+        m.scale = sc;
+        m.alpha = (raw > 0.08f ? 1.0f : raw / 0.08f) * alpha;
+    } else if (kind == 14) {
+        m.alpha = inU * alpha;
+        m.oy = dy * hold * 0.35f + std::sin(local * 2.4f) * 0.035f * inU;
+        m.scale = 0.98f + 0.02f * inU;
+    }
+    if (m.scale < 0.05f) m.scale = 0.05f;
+    if (m.scale > 4.0f) m.scale = 4.0f;
+    if (m.aspect < 0.05f) m.aspect = 0.05f;
+    if (m.aspect > 4.0f) m.aspect = 4.0f;
+    if (m.alpha < 0.0f) m.alpha = 0.0f;
+    if (m.alpha > 1.0f) m.alpha = 1.0f;
+    return m;
+}
+
+static void PoseClip(const Clip& c, float now, float& ox, float& oy, float& scale, float& aspect, float& rot, float& cover) {
+    if (c.anim < 0) return;
+    Motion m = MotionAt(c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin, now - c.startTime, c.duration);
+    ox += m.ox;
+    oy += m.oy;
+    scale *= m.scale;
+    aspect *= m.aspect;
+    rot += m.rot;
+    cover *= m.alpha;
+    if (scale < 0.05f) scale = 0.05f;
+    if (scale > 4.0f) scale = 4.0f;
+    if (aspect < 0.05f) aspect = 0.05f;
+    if (aspect > 4.0f) aspect = 4.0f;
+    if (cover < 0.0f) cover = 0.0f;
+    if (cover > 1.0f) cover = 1.0f;
+}
+
+static Motion TitleMotion(const TitleCard& card, float now) {
+    if (card.anim < 0) return Motion();
+    return MotionAt(card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin, now - card.start, card.duration);
+}
+
+void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float local) {
+    Clip posed;
+    if (place && local >= 0.0f && place->anim >= 0) {
+        posed = *place;
+        Motion m = MotionAt(posed.anim, posed.animDir, posed.animSpeed, posed.animOut, posed.animZoom, posed.animSpin, local, posed.duration);
+        posed.gsX += m.ox;
+        posed.gsY += m.oy;
+        posed.gsScale *= m.scale;
+        if (posed.gsScale < 0.05f) posed.gsScale = 0.05f;
+        if (posed.gsScale > 4.0f) posed.gsScale = 4.0f;
+        posed.gsAspect *= m.aspect;
+        if (posed.gsAspect < 0.05f) posed.gsAspect = 0.05f;
+        if (posed.gsAspect > 4.0f) posed.gsAspect = 4.0f;
+        posed.gsRot += m.rot;
+        cover *= m.alpha;
+        place = &posed;
+    }
     if (cover < 0.0f) cover = 0.0f;
     if (cover > 1.0f) cover = 1.0f;
     if (cover <= 0.001f) return;
@@ -3626,6 +3857,7 @@ static bool ClickOutsidePanels() {
     if (subEditorOpen && RectHit(subPanelRect, m)) return false;
     if (subStyleOpen && RectHit(subStyleRect, m)) return false;
     if (titleEditorOpen && RectHit(titlePanelRect, m)) return false;
+    if (animOpen && RectHit(animPanelRect, m)) return false;
     if (mediaPanelOpen && RectHit(mediaPanelRect, m)) return false;
     if (audioPanelOpen && RectHit(audioPanelRect, m)) return false;
     if (floatMediaOpen && RectHit(floatMediaRect, m)) return false;
@@ -4101,7 +4333,18 @@ static bool FrontLeavesGaps(int top, int partner, int plate, int drive, float t,
     }
     if (nb == 0) return false;
     float topLocal = t - clips[top].startTime;
+    auto motionGap = [&](int idx) {
+        if (idx < 0 || idx >= (int)clips.size() || clips[idx].anim < 0) return false;
+        const Clip& c = clips[idx];
+        Motion m = MotionAt(c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin, t - c.startTime, c.duration);
+        if (m.alpha < 0.98f) return true;
+        if (m.scale < 0.99f || m.scale > 1.02f) return true;
+        if (m.aspect < 0.98f) return true;
+        if (std::fabs(m.ox) > 0.004f || std::fabs(m.oy) > 0.004f || std::fabs(m.rot) > 0.4f) return true;
+        return false;
+    };
     if (OpacityAt(clips[top], topLocal) < 0.98f) return true;
+    if (motionGap(top)) return true;
     if (partner >= 0) {
         int a = -1, b = -1;
         float prog = 0;
@@ -4110,7 +4353,8 @@ static bool FrontLeavesGaps(int top, int partner, int plate, int drive, float t,
             FxLook look;
             FxEvaluate(id.c_str(), prog, look);
             return ClipLeavesGap(a, look.scaleA) || ClipLeavesGap(b, look.scaleB)
-                || ClipLeavesGap(a, 1.0f) || ClipLeavesGap(b, 1.0f);
+                || ClipLeavesGap(a, 1.0f) || ClipLeavesGap(b, 1.0f)
+                || motionGap(a) || motionGap(b);
         }
     }
     return ClipLeavesGap(top, 1.0f);
@@ -5136,12 +5380,72 @@ static float TitleWidth(int face, float size, const std::string& text, float tra
     return x;
 }
 
+static void StampTurned(uint8_t* canvas, int cw, int ch, const ImFontGlyph* glyph,
+                        float x0, float y0, float x1, float y1,
+                        unsigned char cr, unsigned char cg, unsigned char cb, float opacity,
+                        float pivotX, float pivotY, float rad) {
+    if (!glyph || fontAtlas.empty() || x1 <= x0 || y1 <= y0 || opacity < 0.004f) return;
+    float cs = std::cos(rad);
+    float sn = std::sin(rad);
+    float xs[4] = {x0, x1, x1, x0};
+    float ys[4] = {y0, y0, y1, y1};
+    float minx = xs[0], maxx = xs[0], miny = ys[0], maxy = ys[0];
+    for (int i = 0; i < 4; i++) {
+        float dx = xs[i] - pivotX;
+        float dy = ys[i] - pivotY;
+        float rx = pivotX + dx * cs - dy * sn;
+        float ry = pivotY + dx * sn + dy * cs;
+        if (rx < minx) minx = rx;
+        if (rx > maxx) maxx = rx;
+        if (ry < miny) miny = ry;
+        if (ry > maxy) maxy = ry;
+    }
+    int ix0 = (int)std::floor(minx);
+    int iy0 = (int)std::floor(miny);
+    int ix1 = (int)std::ceil(maxx);
+    int iy1 = (int)std::ceil(maxy);
+    float gw = x1 - x0;
+    float gh = y1 - y0;
+    for (int y = iy0; y < iy1; y++) {
+        if (y < 0 || y >= ch) continue;
+        for (int x = ix0; x < ix1; x++) {
+            if (x < 0 || x >= cw) continue;
+            float px = (float)x + 0.5f;
+            float py = (float)y + 0.5f;
+            float dx = (px - pivotX) * cs + (py - pivotY) * sn;
+            float dy = -(px - pivotX) * sn + (py - pivotY) * cs;
+            float lx = pivotX + dx;
+            float ly = pivotY + dy;
+            float u = (lx - x0) / gw;
+            float v = (ly - y0) / gh;
+            if (u < 0.0f || v < 0.0f || u > 1.0f || v > 1.0f) continue;
+            float ax = (glyph->U0 + u * (glyph->U1 - glyph->U0)) * (float)fontAtlasW;
+            float ay = (glyph->V0 + v * (glyph->V1 - glyph->V0)) * (float)fontAtlasH;
+            float minX = glyph->U0 * (float)fontAtlasW + 0.5f;
+            float maxX = glyph->U1 * (float)fontAtlasW - 0.5f;
+            float minY = glyph->V0 * (float)fontAtlasH + 0.5f;
+            float maxY = glyph->V1 * (float)fontAtlasH - 0.5f;
+            if (maxX < minX) { minX = maxX = (minX + maxX) * 0.5f; }
+            if (maxY < minY) { minY = maxY = (minY + maxY) * 0.5f; }
+            if (ax < minX) ax = minX;
+            if (ax > maxX) ax = maxX;
+            if (ay < minY) ay = minY;
+            if (ay > maxY) ay = maxY;
+            float fill = AtlasAlpha(ax, ay);
+            if (fill < 0.004f) continue;
+            BlendPixel(canvas + ((size_t)y * (size_t)cw + (size_t)x) * 4, cr, cg, cb, fill * opacity);
+        }
+    }
+}
+
 static void TitleBlit(uint8_t* canvas, int cw, int ch, int face, float size, float x, float y,
                       const std::string& text, float track, float grow,
-                      unsigned char cr, unsigned char cg, unsigned char cb, float opacity) {
+                      unsigned char cr, unsigned char cg, unsigned char cb, float opacity,
+                      float pivotX = 0.0f, float pivotY = 0.0f, float rad = 0.0f) {
     if (!FaceFont(face) || text.empty() || opacity < 0.004f) return;
     const char* p = text.c_str();
     bool gap = false;
+    bool turn = std::fabs(rad) > 0.0008f;
     while (*p) {
         unsigned cp = DecodeUtf8(p);
         ImFont* used = nullptr;
@@ -5150,10 +5454,12 @@ static void TitleBlit(uint8_t* canvas, int cw, int ch, int face, float size, flo
         if (gap) x += track * size;
         gap = true;
         float scale = size / used->FontSize;
-        StampGlyph(canvas, cw, ch, glyph,
-                   x + glyph->X0 * scale - grow, y + glyph->Y0 * scale - grow,
-                   x + glyph->X1 * scale + grow, y + glyph->Y1 * scale + grow,
-                   cr, cg, cb, 0, 0, 0, 0.0f, opacity);
+        float x0 = x + glyph->X0 * scale - grow;
+        float y0 = y + glyph->Y0 * scale - grow;
+        float x1 = x + glyph->X1 * scale + grow;
+        float y1 = y + glyph->Y1 * scale + grow;
+        if (turn) StampTurned(canvas, cw, ch, glyph, x0, y0, x1, y1, cr, cg, cb, opacity, pivotX, pivotY, rad);
+        else StampGlyph(canvas, cw, ch, glyph, x0, y0, x1, y1, cr, cg, cb, 0, 0, 0, 0.0f, opacity);
         x += glyph->AdvanceX * scale;
     }
 }
@@ -5188,31 +5494,38 @@ static unsigned char UnitByte(float v) {
 
 static void TitlePaintCpu(uint8_t* canvas, int cw, int ch, int face, float size, float x, float y,
                           const std::string& text, float track,
-                          const float fill[3], const float edge[3], float edgeAmt, float shade) {
+                          const float fill[3], const float edge[3], float edgeAmt, float shade,
+                          float fade = 1.0f, float pivotX = 0.0f, float pivotY = 0.0f, float rad = 0.0f) {
     if (!canvas || text.empty() || size < 2.0f) return;
     if (shade < 0.0f) shade = 0.0f;
     if (shade > 1.0f) shade = 1.0f;
+    if (fade < 0.0f) fade = 0.0f;
+    if (fade > 1.0f) fade = 1.0f;
+    if (fade < 0.004f) return;
     if (edgeAmt < 0.0f) edgeAmt = 0.0f;
     if (edgeAmt > 0.08f) edgeAmt = 0.08f;
     TitleShell sh = TitleShellOf(size, edgeAmt);
     if (shade > 0.02f) {
-        TitleBlit(canvas, cw, ch, face, size, x, y + sh.shadeY, text, track, sh.shadeGrow, 0, 0, 0, shade * 0.22f);
-        TitleBlit(canvas, cw, ch, face, size, x + size * 0.004f, y + sh.shadeY2, text, track, sh.shadeGrow2, 0, 0, 0, shade * 0.40f);
+        TitleBlit(canvas, cw, ch, face, size, x, y + sh.shadeY, text, track, sh.shadeGrow, 0, 0, 0, shade * 0.22f * fade, pivotX, pivotY, rad);
+        TitleBlit(canvas, cw, ch, face, size, x + size * 0.004f, y + sh.shadeY2, text, track, sh.shadeGrow2, 0, 0, 0, shade * 0.40f * fade, pivotX, pivotY, rad);
     }
     if (sh.edgeOuter > 0.2f && edge) {
         unsigned char er = UnitByte(edge[0]), eg = UnitByte(edge[1]), eb = UnitByte(edge[2]);
-        TitleBlit(canvas, cw, ch, face, size, x, y, text, track, sh.edgeOuter, er, eg, eb, 0.40f);
-        TitleBlit(canvas, cw, ch, face, size, x, y, text, track, sh.edgeInner, er, eg, eb, 0.95f);
+        TitleBlit(canvas, cw, ch, face, size, x, y, text, track, sh.edgeOuter, er, eg, eb, 0.40f * fade, pivotX, pivotY, rad);
+        TitleBlit(canvas, cw, ch, face, size, x, y, text, track, sh.edgeInner, er, eg, eb, 0.95f * fade, pivotX, pivotY, rad);
     }
     unsigned char fr = UnitByte(fill ? fill[0] : 1.0f);
     unsigned char fg = UnitByte(fill ? fill[1] : 1.0f);
     unsigned char fb = UnitByte(fill ? fill[2] : 1.0f);
-    TitleBlit(canvas, cw, ch, face, size, x, y, text, track, 0.0f, fr, fg, fb, 1.0f);
+    TitleBlit(canvas, cw, ch, face, size, x, y, text, track, 0.0f, fr, fg, fb, fade, pivotX, pivotY, rad);
 }
 
 static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, float x1, float y1,
-                          float weight, int rule, int frame, int motif, const float col[3], const float edgeCol[3]) {
+                          float weight, int rule, int frame, int motif, const float col[3], const float edgeCol[3], float fade = 1.0f) {
     if (!canvas || (!rule && !frame && !motif) || !col) return;
+    if (fade < 0.0f) fade = 0.0f;
+    if (fade > 1.0f) fade = 1.0f;
+    if (fade < 0.004f) return;
     unsigned char fr = UnitByte(col[0]);
     unsigned char fg = UnitByte(col[1]);
     unsigned char fb = UnitByte(col[2]);
@@ -5221,6 +5534,7 @@ static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, f
     unsigned char eb = UnitByte(edgeCol ? edgeCol[2] : col[2]);
     float t = weight < 1.0f ? 1.0f : weight;
     auto solid = [&](float ax, float ay, float bx, float by, unsigned char r, unsigned char gv, unsigned char b, float a) {
+        a *= fade;
         int ix0 = (int)std::floor(ax < bx ? ax : bx);
         int iy0 = (int)std::floor(ay < by ? ay : by);
         int ix1 = (int)std::ceil(ax > bx ? ax : bx);
@@ -5236,6 +5550,7 @@ static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, f
         }
     };
     auto diamond = [&](float cx, float cy, float s, unsigned char r, unsigned char gv, unsigned char b, float a) {
+        a *= fade;
         if (s < 0.5f) return;
         int ix0 = (int)std::floor(cx - s);
         int iy0 = (int)std::floor(cy - s);
@@ -5374,6 +5689,10 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
         if (sc > 3.0f) sc = 3.0f;
         place.size *= sc;
         place.subSize *= sc;
+        Motion mv = TitleMotion(card, t);
+        if (mv.alpha <= 0.004f) continue;
+        place.size *= mv.scale;
+        place.subSize *= mv.scale;
         std::string main = HasHebrew(card.text) ? ReverseUtf8(card.text) : card.text;
         std::string under = HasHebrew(card.sub) ? ReverseUtf8(card.sub) : card.sub;
         int subFace = (card.scriptLine && titleScript) ? 2 : card.face;
@@ -5384,8 +5703,9 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
         if (!main.empty()) block += lineH;
         if (!under.empty()) block += subH;
         if (block < 1.0f) continue;
-        float ax = card.x * (float)cw;
-        float ay = card.y * (float)ch;
+        float ax = (card.x + mv.ox * 0.5f) * (float)cw;
+        float ay = (card.y + mv.oy * 0.5f) * (float)ch;
+        float rad = mv.rot * 0.01745329252f;
         float y = ay - block * 0.5f;
         float mainW = main.empty() ? 0.0f : TitleWidth(card.face, place.size, main, place.track);
         float subW = under.empty() ? 0.0f : TitleWidth(subFace, subSize, under, 0.0f);
@@ -5398,7 +5718,7 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
                 x0 = (int)(ax - widest * 0.5f - place.size * 0.55f);
                 x1 = (int)(ax + widest * 0.5f + place.size * 0.55f);
             }
-            FillBar(canvas, cw, ch, x0, (int)(y - place.size * 0.2f), x1, (int)(y + block + place.size * 0.15f), 0.72f);
+            FillBar(canvas, cw, ch, x0, (int)(y - place.size * 0.2f), x1, (int)(y + block + place.size * 0.15f), 0.72f * mv.alpha);
         }
         float markX0 = left - place.size * 0.28f;
         float markX1 = left + widest + place.size * 0.28f;
@@ -5409,14 +5729,14 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
         float markY0 = y - place.size * 0.08f;
         float markY1 = y + block - place.size * 0.02f;
         if (place.rule || place.frame || place.motif)
-            TitleMarksCpu(canvas, cw, ch, markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, place.motif, card.fill, card.edge);
+            TitleMarksCpu(canvas, cw, ch, markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, place.motif, card.fill, card.edge, mv.alpha);
         auto one = [&](const std::string& s, int face, float sz, float yy, float track) {
             if (s.empty()) return;
             float w = TitleWidth(face, sz, s, track);
             float x = place.align == 1 ? left : ax - w * 0.5f;
             if (place.ghost)
-                TitlePaintCpu(canvas, cw, ch, face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f);
-            TitlePaintCpu(canvas, cw, ch, face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade);
+                TitlePaintCpu(canvas, cw, ch, face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f, mv.alpha, ax, ay, rad);
+            TitlePaintCpu(canvas, cw, ch, face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade, mv.alpha, ax, ay, rad);
         };
         if (place.subAbove) {
             one(under, subFace, subSize, y, 0.0f);
@@ -5529,7 +5849,7 @@ void ExportSession::Step() {
                 d.rgba = std::move(mid);
                 d.rw = mw;
                 d.rh = mh;
-                BlitToCanvas(idx, &c, cover);
+                BlitToCanvas(idx, &c, cover, (float)local);
                 d.rgba = std::move(saved);
                 d.rw = srw;
                 d.rh = srh;
@@ -5537,7 +5857,7 @@ void ExportSession::Step() {
             }
             int idx = OpenDec(c.mediaId);
             if (!EnsureFrame(c.mediaId, mediaT)) return false;
-            BlitToCanvas(idx, &c, cover);
+            BlitToCanvas(idx, &c, cover, (float)local);
             return true;
         };
         int bg[2] = {-1, -1};
@@ -5642,7 +5962,7 @@ void ExportSession::Step() {
     if (plate >= 0) {
         const Clip& c = clips[plate];
         int idx = OpenDec(c.mediaId);
-        if (EnsureFrame(c.mediaId, 0)) BlitToCanvas(idx, &c, OpacityAt(c, (float)t - c.startTime));
+        if (EnsureFrame(c.mediaId, 0)) BlitToCanvas(idx, &c, OpacityAt(c, (float)t - c.startTime), (float)t - c.startTime);
     }
     int gsList[6];
     int gsN = 0;
@@ -5658,16 +5978,18 @@ void ExportSession::Step() {
         std::vector<uint8_t> mid;
         int mw = 0, mh = 0;
         float gsCover = c.gsOpacity * OpacityAt(c, (float)t - c.startTime);
+        float gsX = c.gsX, gsY = c.gsY, gsSc = c.gsScale, gsAsp = c.gsAspect, gsRot = c.gsRot;
+        PoseClip(c, (float)t, gsX, gsY, gsSc, gsAsp, gsRot, gsCover);
         if (RifePair(c.mediaId, mediaT, speed, mid, mw, mh)) {
             BlendChromaPlaced(base.data(), w, h, mid.data(), mw, mh,
-                              c.keySim, c.keySoft, c.keySpill, c.gsX, c.gsY, c.gsScale, gsCover, c.gsAspect, c.gsRot);
+                              c.keySim, c.keySoft, c.keySpill, gsX, gsY, gsSc, gsCover, gsAsp, gsRot);
             canvas.swap(base);
         } else {
             int idx = OpenDec(c.mediaId);
             if (idx >= 0 && EnsureFrame(c.mediaId, mediaT) && idx < (int)decs.size() && !decs[idx].rgba.empty()) {
                 ExpDec& d = decs[idx];
                 BlendChromaPlaced(base.data(), w, h, d.rgba.data(), d.rw, d.rh,
-                                  c.keySim, c.keySoft, c.keySpill, c.gsX, c.gsY, c.gsScale, gsCover, c.gsAspect, c.gsRot);
+                                  c.keySim, c.keySoft, c.keySpill, gsX, gsY, gsSc, gsCover, gsAsp, gsRot);
                 canvas.swap(base);
             }
         }
@@ -6753,6 +7075,40 @@ static void EnsureTransPlates() {
 #endif
 }
 
+static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, float& zoom, float& spin) {
+    if (kind < 0 || kind >= kAnimCount) {
+        ImGui::TextDisabled("Pick a motion");
+        for (int i = 0; i < kAnimCount; i++) {
+            if (ImGui::Selectable(AnimName(i))) {
+                kind = i;
+                AnimDefaults(i, dir, speed, fadeOut, zoom, spin);
+            }
+        }
+        return;
+    }
+    ImGui::TextUnformatted(AnimName(kind));
+    ImGui::TextUnformatted("From");
+    ImGui::RadioButton("Left", &dir, 0);
+    ImGui::SameLine();
+    ImGui::RadioButton("Right", &dir, 1);
+    ImGui::SameLine();
+    ImGui::RadioButton("Top", &dir, 2);
+    ImGui::SameLine();
+    ImGui::RadioButton("Bottom", &dir, 3);
+    ImGui::SliderFloat("Speed", &speed, 0.35f, 2.5f, "%.2f");
+    if (speed < 0.35f) speed = 0.35f;
+    if (speed > 2.5f) speed = 2.5f;
+    bool out = fadeOut != 0;
+    if (ImGui::Checkbox("Fade out", &out)) fadeOut = out ? 1 : 0;
+    ImGui::SliderFloat("Zoom", &zoom, 0.2f, 2.5f, "%.2f");
+    if (zoom < 0.2f) zoom = 0.2f;
+    if (zoom > 2.5f) zoom = 2.5f;
+    ImGui::SliderFloat("Spin", &spin, -360.0f, 360.0f, "%.0f");
+    if (spin < -360.0f) spin = -360.0f;
+    if (spin > 360.0f) spin = 360.0f;
+    if (ImGui::Button("Clear motion")) kind = -1;
+}
+
 static void DrawAnimCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
     if (!dl) return;
     float w = p1.x - p0.x;
@@ -6762,27 +7118,34 @@ static void DrawAnimCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
     dl->AddRect(p0, p1, IM_COL32(70, 74, 86, 255), 2.0f);
     float t = std::fmod((float)ImGui::GetTime(), 2.6f) / 2.6f;
     if (t < 0.0f) t += 1.0f;
-    float bw = w * 0.36f;
-    float bh = h * 0.46f;
-    float cx = (p0.x + p1.x) * 0.5f;
-    float cy = (p0.y + p1.y) * 0.5f;
-    if (kind == 0) {
-        float u = t < 0.62f ? t / 0.62f : 1.0f;
-        float e = 1.0f - (1.0f - u) * (1.0f - u);
-        cy = (p0.y - bh) + ((p0.y + p1.y) * 0.5f - (p0.y - bh)) * e;
-    } else if (kind == 1) {
-        float ping = t < 0.5f ? t * 2.0f : 2.0f - t * 2.0f;
-        cx = (p0.x - bw * 0.35f) + ((p1.x + bw * 0.35f) - (p0.x - bw * 0.35f)) * ping;
-    } else {
-        float s = 0.55f + 0.55f * (0.5f - 0.5f * std::cos(t * 6.2831853f * 2.0f));
-        bw *= s;
-        bh *= s;
+    int dir = 0, fadeOut = 1;
+    float speed = 1.0f, zoom = 1.0f, spin = 0.0f;
+    AnimDefaults(kind, dir, speed, fadeOut, zoom, spin);
+    Motion m = MotionAt(kind, dir, speed, fadeOut, zoom, spin, t * 2.6f, 2.6f);
+    float bw = w * 0.34f * m.scale;
+    float bh = h * 0.42f * m.scale * m.aspect;
+    float cx = (p0.x + p1.x) * 0.5f + m.ox * w * 0.28f;
+    float cy = (p0.y + p1.y) * 0.5f + m.oy * h * 0.28f;
+    float rad = m.rot * 0.01745329252f;
+    float cs = std::cos(rad), sn = std::sin(rad);
+    float hx = bw * 0.5f, hy = bh * 0.5f;
+    ImVec2 q[4];
+    float xs[4] = {-hx, hx, hx, -hx};
+    float ys[4] = {-hy, -hy, hy, hy};
+    for (int i = 0; i < 4; i++) {
+        q[i].x = cx + xs[i] * cs - ys[i] * sn;
+        q[i].y = cy + xs[i] * sn + ys[i] * cs;
     }
+    int al = (int)(m.alpha * 255.0f);
+    if (al < 0) al = 0;
+    if (al > 255) al = 255;
     dl->PushClipRect(p0, p1, true);
-    ImVec2 a(cx - bw * 0.5f, cy - bh * 0.5f);
-    ImVec2 b(cx + bw * 0.5f, cy + bh * 0.5f);
-    dl->AddRectFilled(a, b, IM_COL32(214, 176, 96, 255), 2.0f);
-    dl->AddRect(a, b, IM_COL32(255, 236, 196, 255), 2.0f, 0, 1.6f);
+    dl->AddTriangleFilled(q[0], q[1], q[2], IM_COL32(214, 176, 96, al));
+    dl->AddTriangleFilled(q[0], q[2], q[3], IM_COL32(214, 176, 96, al));
+    dl->AddLine(q[0], q[1], IM_COL32(255, 236, 196, al), 1.4f);
+    dl->AddLine(q[1], q[2], IM_COL32(255, 236, 196, al), 1.4f);
+    dl->AddLine(q[2], q[3], IM_COL32(255, 236, 196, al), 1.4f);
+    dl->AddLine(q[3], q[0], IM_COL32(255, 236, 196, al), 1.4f);
     dl->PopClipRect();
 }
 
@@ -7264,6 +7627,7 @@ void BlitFxPair(ImVec2 p0, ImVec2 p1, GLuint texA, int aw, int ah, GLuint texB, 
         float ox = clip ? clip->gsX : 0.0f;
         float oy = clip ? clip->gsY : 0.0f;
         float rot = clip ? clip->gsRot : 0.0f;
+        if (clip) PoseClip(*clip, currentTime, ox, oy, sc, asp, rot, alpha);
         ImVec2 q[4];
         PictureCorners(a, b, ox, oy, sc, asp, rot, q);
         bool graded = activeGrade && BindGrade(*activeGrade, tw, th, alpha);
@@ -7350,6 +7714,8 @@ void BlitFxPair(ImVec2 p0, ImVec2 p1, GLuint texA, int aw, int ah, GLuint texB, 
             float ox = cb ? cb->gsX : 0.0f;
             float oy = cb ? cb->gsY : 0.0f;
             float rot = cb ? cb->gsRot : 0.0f;
+            float maskCover = 1.0f;
+            if (cb) PoseClip(*cb, currentTime, ox, oy, sc, asp, rot, maskCover);
             ImVec2 bq[4];
             PictureCorners(boxB0, boxB1, ox, oy, sc, asp, rot, bq);
             glColor4f(1.f, 1.f, 1.f, 1.f);
@@ -7487,7 +7853,9 @@ static void DrawBackgroundClip(int clip, ImVec2 view0, ImVec2 view1) {
     int mid = c.mediaId;
     if (mid >= 0 && mid < (int)media.size()) alpha = SolidHasAlpha(media[mid].path);
     float cover = OpacityAt(c, currentTime - c.startTime);
-    BlitVideo(view0, view1, tex, tw, th, view0, view1, c.gsX, c.gsY, c.gsScale, c.gsAspect, c.gsRot, alpha, cover);
+    float ox = c.gsX, oy = c.gsY, sc = c.gsScale, asp = c.gsAspect, rot = c.gsRot;
+    PoseClip(c, currentTime, ox, oy, sc, asp, rot, cover);
+    BlitVideo(view0, view1, tex, tw, th, view0, view1, ox, oy, sc, asp, rot, alpha, cover);
     recordFit = rec;
     activeGrade = saved;
 }
@@ -7583,29 +7951,32 @@ static void DrawTitleRunGL(int face, float size, float x, float y, const std::st
 }
 
 static void TitlePaintGL(int face, float size, float x, float y, const std::string& text, float track,
-                         const float fill[3], const float edge[3], float edgeAmt, float shade) {
+                         const float fill[3], const float edge[3], float edgeAmt, float shade, float fade = 1.0f) {
     if (text.empty() || size < 2.0f) return;
     if (shade < 0.0f) shade = 0.0f;
     if (shade > 1.0f) shade = 1.0f;
+    if (fade < 0.0f) fade = 0.0f;
+    if (fade > 1.0f) fade = 1.0f;
+    if (fade < 0.004f) return;
     if (edgeAmt < 0.0f) edgeAmt = 0.0f;
     if (edgeAmt > 0.08f) edgeAmt = 0.08f;
     TitleShell sh = TitleShellOf(size, edgeAmt);
     if (shade > 0.02f) {
-        glColor4f(0.0f, 0.0f, 0.0f, shade * 0.22f);
+        glColor4f(0.0f, 0.0f, 0.0f, shade * 0.22f * fade);
         glBegin(GL_QUADS);
         DrawTitleRunGL(face, size, x, y + sh.shadeY, text, track, sh.shadeGrow);
         glEnd();
-        glColor4f(0.0f, 0.0f, 0.0f, shade * 0.42f);
+        glColor4f(0.0f, 0.0f, 0.0f, shade * 0.42f * fade);
         glBegin(GL_QUADS);
         DrawTitleRunGL(face, size, x + size * 0.004f, y + sh.shadeY2, text, track, sh.shadeGrow2);
         glEnd();
     }
     if (sh.edgeOuter > 0.2f && edge) {
-        glColor4f(edge[0], edge[1], edge[2], 0.40f);
+        glColor4f(edge[0], edge[1], edge[2], 0.40f * fade);
         glBegin(GL_QUADS);
         DrawTitleRunGL(face, size, x, y, text, track, sh.edgeOuter);
         glEnd();
-        glColor4f(edge[0], edge[1], edge[2], 0.95f);
+        glColor4f(edge[0], edge[1], edge[2], 0.95f * fade);
         glBegin(GL_QUADS);
         DrawTitleRunGL(face, size, x, y, text, track, sh.edgeInner);
         glEnd();
@@ -7613,20 +7984,24 @@ static void TitlePaintGL(int face, float size, float x, float y, const std::stri
     float fr = fill ? fill[0] : 1.0f;
     float fg = fill ? fill[1] : 1.0f;
     float fb = fill ? fill[2] : 1.0f;
-    glColor4f(fr, fg, fb, 1.0f);
+    glColor4f(fr, fg, fb, fade);
     glBegin(GL_QUADS);
     DrawTitleRunGL(face, size, x, y, text, track, 0.0f);
     glEnd();
 }
 
-static void TitleMarksGL(float x0, float y0, float x1, float y1, float weight, int rule, int frame, int motif, const float col[3], const float edgeCol[3]) {
+static void TitleMarksGL(float x0, float y0, float x1, float y1, float weight, int rule, int frame, int motif, const float col[3], const float edgeCol[3], float fade = 1.0f) {
     if ((!rule && !frame && !motif) || !col) return;
+    if (fade < 0.0f) fade = 0.0f;
+    if (fade > 1.0f) fade = 1.0f;
+    if (fade < 0.004f) return;
     float er = edgeCol ? edgeCol[0] : col[0];
     float eg = edgeCol ? edgeCol[1] : col[1];
     float eb = edgeCol ? edgeCol[2] : col[2];
     glDisable(GL_TEXTURE_2D);
     float t = weight < 1.0f ? 1.0f : weight;
     auto solid = [&](float ax, float ay, float bx, float by, float r, float gv, float b, float a) {
+        a *= fade;
         if (ax > bx) { float s = ax; ax = bx; bx = s; }
         if (ay > by) { float s = ay; ay = by; by = s; }
         glColor4f(r, gv, b, a);
@@ -7635,7 +8010,7 @@ static void TitleMarksGL(float x0, float y0, float x1, float y1, float weight, i
         glEnd();
     };
     auto diamond = [&](float cx, float cy, float s, float r, float gv, float b, float a) {
-        glColor4f(r, gv, b, a);
+        glColor4f(r, gv, b, a * fade);
         glBegin(GL_TRIANGLES);
         glVertex2f(cx, cy - s); glVertex2f(cx + s, cy); glVertex2f(cx, cy + s);
         glVertex2f(cx, cy - s); glVertex2f(cx, cy + s); glVertex2f(cx - s, cy);
@@ -7884,6 +8259,10 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
         if (sc > 3.0f) sc = 3.0f;
         place.size *= sc;
         place.subSize *= sc;
+        Motion mv = TitleMotion(card, currentTime);
+        if (mv.alpha <= 0.004f) continue;
+        place.size *= mv.scale;
+        place.subSize *= mv.scale;
         std::string main = HasHebrew(card.text) ? ReverseUtf8(card.text) : card.text;
         std::string under = HasHebrew(card.sub) ? ReverseUtf8(card.sub) : card.sub;
         int subFace = (card.scriptLine && titleScript) ? 2 : card.face;
@@ -7894,8 +8273,8 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
         if (!main.empty()) block += lineH;
         if (!under.empty()) block += subH;
         if (block < 1.0f) continue;
-        float ax = pic0.x + card.x * fw;
-        float ay = pic0.y + card.y * fh;
+        float ax = pic0.x + (card.x + mv.ox * 0.5f) * fw;
+        float ay = pic0.y + (card.y + mv.oy * 0.5f) * fh;
         float y = ay - block * 0.5f;
         float mainW = main.empty() ? 0.0f : TitleWidth(card.face, place.size, main, place.track);
         float subW = under.empty() ? 0.0f : TitleWidth(subFace, subSize, under, 0.0f);
@@ -7903,7 +8282,7 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
         float left = place.align == 1 ? ax : ax - widest * 0.5f;
         if (place.bar) {
             glDisable(GL_TEXTURE_2D);
-            glColor4f(0.03f, 0.04f, 0.05f, 0.72f);
+            glColor4f(0.03f, 0.04f, 0.05f, 0.72f * mv.alpha);
             float x0 = left - place.size * 0.45f;
             float x1 = left + widest + place.size * 0.45f;
             if (place.align == 0) {
@@ -7927,7 +8306,7 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
         float markY0 = y - place.size * 0.08f;
         float markY1 = y + block - place.size * 0.02f;
         if (place.rule || place.frame || place.motif) {
-            TitleMarksGL(markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, place.motif, card.fill, card.edge);
+            TitleMarksGL(markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, place.motif, card.fill, card.edge, mv.alpha);
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
         }
@@ -7935,9 +8314,17 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
             if (s.empty()) return;
             float w = TitleWidth(face, sz, s, track);
             float x = place.align == 1 ? left : ax - w * 0.5f;
+            bool spin = std::fabs(mv.rot) > 0.05f;
+            if (spin) {
+                glPushMatrix();
+                glTranslatef(ax, ay, 0.0f);
+                glRotatef(mv.rot, 0.0f, 0.0f, 1.0f);
+                glTranslatef(-ax, -ay, 0.0f);
+            }
             if (place.ghost)
-                TitlePaintGL(face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f);
-            TitlePaintGL(face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade);
+                TitlePaintGL(face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f, mv.alpha);
+            TitlePaintGL(face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade, mv.alpha);
+            if (spin) glPopMatrix();
         };
         float top = y;
         if (place.subAbove) {
@@ -7985,8 +8372,9 @@ static void UpdateTitlePlace() {
     if (titlePosDrag && ImGui::IsMouseDown(0)) {
         float fw = std::max(1.0f, previewFrameMax.x - previewFrameMin.x);
         float fh = std::max(1.0f, previewFrameMax.y - previewFrameMin.y);
-        float nx = (m.x - previewFrameMin.x) / fw;
-        float ny = (m.y - previewFrameMin.y) / fh;
+        Motion mv = TitleMotion(card, currentTime);
+        float nx = (m.x - previewFrameMin.x) / fw - mv.ox * 0.5f;
+        float ny = (m.y - previewFrameMin.y) / fh - mv.oy * 0.5f;
         if (nx < 0.04f) nx = 0.04f;
         if (nx > 0.96f) nx = 0.96f;
         if (ny < 0.04f) ny = 0.04f;
@@ -8236,6 +8624,7 @@ bool TimelinePointerBusy() {
     if (xformHolds || (xformOpen && inside(xformRect))) return true;
     if (subPanelHolds || (subEditorOpen && inside(subPanelRect)) || (subStyleOpen && inside(subStyleRect))) return true;
     if (titlePanelHolds || (titleEditorOpen && inside(titlePanelRect))) return true;
+    if (animPanelHolds || (animOpen && inside(animPanelRect))) return true;
     if (mediaPanelOpen && inside(mediaPanelRect)) return true;
     if (audioPanelOpen && inside(audioPanelRect)) return true;
     if (floatMediaOpen && inside(floatMediaRect)) return true;
@@ -8346,7 +8735,7 @@ static bool PanelUnderPointer(bool& keepOv, bool& keepGs) {
     if (!strcmp(n, "Transform") || !strcmp(n, "Green screen")) { keepGs = true; return true; }
     if (!strcmp(n, "Bus grade") || !strcmp(n, "Subtitle") || !strcmp(n, "Subtitle style")
         || !strcmp(n, "Audio Effects") || !strcmp(n, "Clip color") || !strcmp(n, "Library clip")
-        || !strcmp(n, "Title"))
+        || !strcmp(n, "Title") || !strcmp(n, "Animation"))
         return true;
     return false;
 }
@@ -10252,6 +10641,8 @@ bool SaveProject(const std::string& path) {
                 c.keySim, c.keySoft, c.keySpill, c.gsX, c.gsY, c.gsScale, c.muted ? 1 : 0, c.gsOpacity, c.gsAspect, c.gsRot, c.gsFit);
         fprintf(f, "G %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n",
                 c.gradeLight, c.gradeContrast, c.gradeWarm, c.gradeTint, c.gradeSat, c.gradeShadow, c.gradeGrain, c.gradeSharp);
+        if (c.anim >= 0)
+            fprintf(f, "A %d %d %.3f %d %.3f %.3f\n", c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin);
     }
     for (const auto& b : bus) {
         fprintf(f, "B %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
@@ -10283,10 +10674,13 @@ bool SaveProject(const std::string& path) {
         std::string b = card.sub;
         for (char& ch : a) if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
         for (char& ch : b) if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
-        fprintf(f, "T %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %d %d %s\t%s\t%.3f\n",
+        fprintf(f, "T %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %d %d %s\t%s\t%.3f",
             card.kind, card.start, card.duration, card.x, card.y,
             card.fill[0], card.fill[1], card.fill[2], card.edge[0], card.edge[1], card.edge[2],
             card.edgeAmt, card.shade, card.face, card.scriptLine, a.c_str(), b.c_str(), card.typeScale);
+        if (card.anim >= 0)
+            fprintf(f, "\t%d %d %.3f %d %.3f %.3f", card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin);
+        fputc('\n', f);
     }
     fclose(f);
     return true;
@@ -10354,6 +10748,12 @@ static Clip ClipWithoutFx(const Clip& s) {
     d.gradeShadow = s.gradeShadow;
     d.gradeGrain = s.gradeGrain;
     d.gradeSharp = s.gradeSharp;
+    d.anim = s.anim;
+    d.animDir = s.animDir;
+    d.animSpeed = s.animSpeed;
+    d.animOut = s.animOut;
+    d.animZoom = s.animZoom;
+    d.animSpin = s.animSpin;
     return d;
 }
 
@@ -10398,6 +10798,7 @@ static std::string EditSignature(const EditSnap& e) {
           << c.gsX << '\t' << c.gsY << '\t' << c.gsScale << '\t' << c.gsAspect << '\t' << c.gsRot << '\t' << c.gsOpacity << '\t' << c.gsFit << '\t'
           << c.gradeLight << '\t' << c.gradeContrast << '\t' << c.gradeWarm << '\t' << c.gradeTint << '\t'
           << c.gradeSat << '\t' << c.gradeShadow << '\t' << c.gradeGrain << '\t' << c.gradeSharp << '\t'
+          << c.anim << '\t' << c.animDir << '\t' << c.animSpeed << '\t' << c.animOut << '\t' << c.animZoom << '\t' << c.animSpin << '\t'
           << c.eqOn << c.reverbOn << c.delayOn << '\t' << c.reverbTime << '\t' << c.delayTempo;
         for (float g : c.eqGain) o << '\t' << g;
         o << '\t' << c.volume.size();
@@ -10421,7 +10822,8 @@ static std::string EditSignature(const EditSnap& e) {
           << card.fill[0] << '\t' << card.fill[1] << '\t' << card.fill[2] << '\t'
           << card.edge[0] << '\t' << card.edge[1] << '\t' << card.edge[2] << '\t'
           << card.edgeAmt << '\t' << card.shade << '\t' << card.face << '\t' << card.scriptLine << '\t'
-          << card.typeScale << '\n';
+          << card.typeScale << '\t' << card.anim << '\t' << card.animDir << '\t' << card.animSpeed << '\t'
+          << card.animOut << '\t' << card.animZoom << '\t' << card.animSpin << '\n';
     o << e.overlays.size() << '\n';
     for (const auto& fx : e.overlays) {
         o << fx.kind << '\t' << fx.start << '\t' << fx.duration << '\t' << fx.x << '\t' << fx.y << '\t'
@@ -10819,6 +11221,29 @@ bool LoadProject(const std::string& path) {
                 cl.gradeGrain = Clamp01(g0);
                 cl.gradeSharp = Clamp01(h);
             }
+        } else if (line[0] == 'A' && line[1] == ' ' && !clips.empty()) {
+            int kind = -1, dir = 0, out = 1;
+            float speed = 1.0f, zoom = 1.0f, spin = 0.0f;
+            if (sscanf(line, "A %d %d %f %d %f %f", &kind, &dir, &speed, &out, &zoom, &spin) >= 1) {
+                Clip& cl = clips.back();
+                if (kind < 0 || kind >= kAnimCount) cl.anim = -1;
+                else {
+                    cl.anim = kind;
+                    if (dir < 0) dir = 0;
+                    if (dir > 3) dir = 3;
+                    cl.animDir = dir;
+                    if (speed < 0.25f) speed = 0.25f;
+                    if (speed > 3.0f) speed = 3.0f;
+                    cl.animSpeed = speed;
+                    cl.animOut = out ? 1 : 0;
+                    if (zoom < 0.2f) zoom = 0.2f;
+                    if (zoom > 2.5f) zoom = 2.5f;
+                    cl.animZoom = zoom;
+                    if (spin < -360.0f) spin = -360.0f;
+                    if (spin > 360.0f) spin = 360.0f;
+                    cl.animSpin = spin;
+                }
+            }
         } else if (line[0] == 'K' && line[1] == ' ' && !clips.empty()) {
             float a = 0.35f, b = 0.22f, ck = 0.8f, x = 0, y = 0, sc = 1, op = 1, aspect = 1, rot = 0;
             int mute = 0, fit = 0;
@@ -10913,10 +11338,33 @@ bool LoadProject(const std::string& path) {
                     } else {
                         card.sub = tail.substr(0, tab2);
                         float sc = 1.0f;
-                        if (sscanf(tail.c_str() + tab2 + 1, "%f", &sc) == 1) {
+                        const char* scaleTxt = tail.c_str() + tab2 + 1;
+                        if (sscanf(scaleTxt, "%f", &sc) == 1) {
                             if (sc < 0.25f) sc = 0.25f;
                             if (sc > 3.0f) sc = 3.0f;
                             card.typeScale = sc;
+                        }
+                        const char* tab3 = strchr(scaleTxt, '\t');
+                        if (tab3 && tab3[1]) {
+                            int ak = -1, ad = 0, ao = 1;
+                            float aspd = 1.0f, az = 1.0f, ar = 0.0f;
+                            if (sscanf(tab3 + 1, "%d %d %f %d %f %f", &ak, &ad, &aspd, &ao, &az, &ar) >= 1
+                                && ak >= 0 && ak < kAnimCount) {
+                                card.anim = ak;
+                                if (ad < 0) ad = 0;
+                                if (ad > 3) ad = 3;
+                                card.animDir = ad;
+                                if (aspd < 0.25f) aspd = 0.25f;
+                                if (aspd > 3.0f) aspd = 3.0f;
+                                card.animSpeed = aspd;
+                                card.animOut = ao ? 1 : 0;
+                                if (az < 0.2f) az = 0.2f;
+                                if (az > 2.5f) az = 2.5f;
+                                card.animZoom = az;
+                                if (ar < -360.0f) ar = -360.0f;
+                                if (ar > 360.0f) ar = 360.0f;
+                                card.animSpin = ar;
+                            }
                         }
                     }
                     TrimLine(card.sub);
@@ -11826,22 +12274,26 @@ int main(int argc, char* argv[]) {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Animation")) {
-            ImGui::TextDisabled("Picture moves");
-            ImGui::BeginChild("libanim", ImVec2(0, 0), false);
-            static const char* animName[] = {"Drop", "Slide", "Bounce"};
+            ImGui::TextDisabled("Drag onto a clip or a title");
+            ImGui::BeginChild("libanim", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
             float gap = 6.0f;
             float cellW = std::max(70.0f, (ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f);
             float thumbH = cellW * 9.0f / 16.0f;
-            for (int i = 0; i < 3; i++) {
+            for (int i = 0; i < kAnimCount; i++) {
                 if (i % 3 != 0) ImGui::SameLine(0, gap);
                 ImGui::PushID(9000 + i);
                 ImGui::BeginGroup();
                 ImGui::InvisibleButton("##anim", ImVec2(cellW, thumbH));
                 DrawAnimCard(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), i);
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cellW);
-                ImGui::TextUnformatted(animName[i]);
+                ImGui::TextUnformatted(AnimName(i));
                 ImGui::PopTextWrapPos();
                 ImGui::EndGroup();
+                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+                    ImGui::SetDragDropPayload("ANIM", &i, sizeof(int));
+                    ImGui::TextUnformatted(AnimName(i));
+                    ImGui::EndDragDropSource();
+                }
                 ImGui::PopID();
             }
             ImGui::EndChild();
@@ -12261,9 +12713,28 @@ int main(int argc, char* argv[]) {
         if (ImGui::BeginDragDropTarget()) {
             const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("MEDIA");
             const ImGuiPayload* solid = payload ? nullptr : ImGui::AcceptDragDropPayload("SOLID");
+            const ImGuiPayload* anim = (payload || solid) ? nullptr : ImGui::AcceptDragDropPayload("ANIM");
             int mid = -1;
             if (payload) mid = *(const int*)payload->Data;
             else if (solid) mid = EnsureSolidMedia(*(const int*)solid->Data);
+            else if (anim && anim->DataSize == (int)sizeof(int)) {
+                int kind = *(const int*)anim->Data;
+                if (kind < 0 || kind >= kAnimCount) kind = 0;
+                ImVec2 m = ImGui::GetMousePos();
+                for (int i = (int)clips.size() - 1; i >= 0; --i) {
+                    if (clips[i].track != gsTrack) continue;
+                    float x = gsStart.x + clips[i].startTime * pixelsPerSecond;
+                    float w = std::max(24.0f, clips[i].duration * pixelsPerSecond);
+                    if (m.x < x || m.x > x + w || m.y < gsStart.y || m.y > gsStart.y + kBodyH) continue;
+                    AnimDefaults(kind, clips[i].animDir, clips[i].animSpeed, clips[i].animOut, clips[i].animZoom, clips[i].animSpin);
+                    clips[i].anim = kind;
+                    SelectOnly(i);
+                    animClip = i;
+                    animOpen = true;
+                    openedPanelThisFrame = true;
+                    break;
+                }
+            }
             if (mid >= 0 && mid < (int)media.size() && (media[mid].type == "video" || media[mid].type == "image")) {
                 Clip c;
                 c.mediaId = mid;
@@ -12390,6 +12861,7 @@ int main(int argc, char* argv[]) {
         bool ateTitle = false;
         if (ImGui::BeginDragDropTarget()) {
             const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("TITLE");
+            const ImGuiPayload* anim = payload ? nullptr : ImGui::AcceptDragDropPayload("ANIM");
             if (payload && payload->DataSize == (int)sizeof(int)) {
                 int kind = *(const int*)payload->Data;
                 if (kind < 0) kind = 0;
@@ -12406,6 +12878,23 @@ int main(int argc, char* argv[]) {
                 titleEditorOpen = true;
                 titleEditId = -1;
                 openedPanelThisFrame = true;
+            } else if (anim && anim->DataSize == (int)sizeof(int)) {
+                int kind = *(const int*)anim->Data;
+                if (kind < 0 || kind >= kAnimCount) kind = 0;
+                ImVec2 m = ImGui::GetMousePos();
+                for (int i = (int)titles.size() - 1; i >= 0; --i) {
+                    float x = textStart.x + titles[i].start * pixelsPerSecond;
+                    float w = std::max(28.0f, titles[i].duration * pixelsPerSecond);
+                    if (m.x < x || m.x > x + w || m.y < textStart.y || m.y > textStart.y + laneH - 8) continue;
+                    AnimDefaults(kind, titles[i].animDir, titles[i].animSpeed, titles[i].animOut, titles[i].animZoom, titles[i].animSpin);
+                    titles[i].anim = kind;
+                    UnselectAll();
+                    selectedTitle = i;
+                    titleEditorOpen = true;
+                    titleEditId = -1;
+                    openedPanelThisFrame = true;
+                    break;
+                }
             }
             ImGui::EndDragDropTarget();
         }
@@ -12529,6 +13018,7 @@ int main(int argc, char* argv[]) {
                 const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("MEDIA");
                 const ImGuiPayload* solid = payload ? nullptr : ImGui::AcceptDragDropPayload("SOLID");
                 const ImGuiPayload* trans = (payload || solid || t >= 3) ? nullptr : ImGui::AcceptDragDropPayload("TRANS");
+                const ImGuiPayload* anim = (payload || solid || trans || t >= 3) ? nullptr : ImGui::AcceptDragDropPayload("ANIM");
                 int mid = -1;
                 if (payload) mid = *(const int*)payload->Data;
                 else if (solid) mid = EnsureSolidMedia(*(const int*)solid->Data);
@@ -12538,6 +13028,23 @@ int main(int argc, char* argv[]) {
                     if (fx) {
                         int n = ApplyFxToSelection(fx->id(), 1.0f);
                         previewStatus = n ? std::string(fx->label()) + " on the overlap" : "Select two overlapping clips";
+                    }
+                } else if (anim && anim->DataSize == (int)sizeof(int)) {
+                    int kind = *(const int*)anim->Data;
+                    if (kind < 0 || kind >= kAnimCount) kind = 0;
+                    ImVec2 m = ImGui::GetMousePos();
+                    for (int i = (int)clips.size() - 1; i >= 0; --i) {
+                        if (clips[i].track != t) continue;
+                        float x = trackStart.x + clips[i].startTime * pixelsPerSecond;
+                        float w = std::max(24.0f, clips[i].duration * pixelsPerSecond);
+                        if (m.x < x || m.x > x + w || m.y < trackStart.y || m.y > trackStart.y + kBodyH) continue;
+                        AnimDefaults(kind, clips[i].animDir, clips[i].animSpeed, clips[i].animOut, clips[i].animZoom, clips[i].animSpin);
+                        clips[i].anim = kind;
+                        SelectOnly(i);
+                        animClip = i;
+                        animOpen = true;
+                        openedPanelThisFrame = true;
+                        break;
                     }
                 }
                 if (mid >= 0 && mid < (int)media.size()) {
@@ -12615,6 +13122,10 @@ int main(int argc, char* argv[]) {
                 }
                 if (clips[i].fadeIn) label += " FI";
                 if (clips[i].fadeOut) label += " FO";
+                if (clips[i].anim >= 0) {
+                    label += " ";
+                    label += AnimName(clips[i].anim);
+                }
                 if (!clips[i].fxOut.empty()) {
                     ClipEffect* fx = FxFind(clips[i].fxOut.c_str());
                     if (fx) {
@@ -13340,6 +13851,11 @@ int main(int argc, char* argv[]) {
                 if (ImGui::MenuItem("Channel up")) NudgeSelectionChannel(-1);
                 if (ImGui::MenuItem("Channel down")) NudgeSelectionChannel(1);
                 if (c.mediaId >= 0 && c.mediaId < (int)media.size() && media[c.mediaId].type != "audio") {
+                    if (ImGui::MenuItem("Animation")) {
+                        animClip = contextClip;
+                        animOpen = true;
+                        openedPanelThisFrame = true;
+                    }
                     if (ImGui::MenuItem("Transform")) {
                         xformClip = contextClip;
                         xformOpen = true;
@@ -13719,6 +14235,9 @@ int main(int argc, char* argv[]) {
                 ImGui::RadioButton("Bold", &card.face, 3);
                 bool script = card.scriptLine != 0;
                 if (ImGui::Checkbox("Script second line", &script)) card.scriptLine = script ? 1 : 0;
+                ImGui::Separator();
+                ImGui::TextUnformatted("Motion");
+                DrawMotionFields(card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin);
                 ImVec2 w0 = ImGui::GetWindowPos();
                 titlePanelRect = ImVec4(w0.x, w0.y, w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
                 titlePanelHolds = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
@@ -13726,6 +14245,25 @@ int main(int argc, char* argv[]) {
             }
             ImGui::End();
             if (!open) titleEditorOpen = false;
+        }
+        animPanelHolds = false;
+        if (animOpen && animClip >= 0 && animClip < (int)clips.size()) {
+            PlacePanel(0.0f);
+            bool open = true;
+            if (ClickOutsidePanels()) open = false;
+            if (ImGui::Begin("Animation", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
+                Clip& c = clips[animClip];
+                ImGui::TextDisabled("Video and stills. Drag a card, or pick one here.");
+                DrawMotionFields(c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin);
+                ImVec2 w0 = ImGui::GetWindowPos();
+                animPanelRect = ImVec4(w0.x, w0.y, w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
+                animPanelHolds = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
+                    || (ImGui::IsWindowFocused() && ImGui::IsAnyItemActive());
+            }
+            ImGui::End();
+            if (!open) animOpen = false;
+        } else if (!animOpen) {
+            animPanelRect = ImVec4(0, 0, 0, 0);
         }
         if (subStyleOpen) {
             PlacePanel(390.0f);
@@ -14032,16 +14570,28 @@ int main(int argc, char* argv[]) {
                 int pic = (playingClip >= 0 && playingClip < (int)clips.size()) ? playingClip : topClip;
                 if (pic >= 0 && pic < (int)clips.size()) pc = &clips[pic];
                 float cover = pc ? OpacityAt(*pc, currentTime - pc->startTime) : 1.0f;
+                float ox = pc ? pc->gsX : 0.0f;
+                float oy = pc ? pc->gsY : 0.0f;
+                float sc = pc ? pc->gsScale : 1.0f;
+                float asp = pc ? pc->gsAspect : 1.0f;
+                float rot = pc ? pc->gsRot : 0.0f;
+                if (pc) PoseClip(*pc, currentTime, ox, oy, sc, asp, rot, cover);
                 BlitVideo(view0, view1, player->texture, player->width, player->height, view0, view1,
-                          pc ? pc->gsX : 0, pc ? pc->gsY : 0, pc ? pc->gsScale : 1, pc ? pc->gsAspect : 1, pc ? pc->gsRot : 0, false, cover);
+                          ox, oy, sc, asp, rot, false, cover);
             }
         } else if (player && player->hasFrame && player->texture) {
             const Clip* pc = nullptr;
             int pic = (playingClip >= 0 && playingClip < (int)clips.size()) ? playingClip : topClip;
             if (pic >= 0 && pic < (int)clips.size()) pc = &clips[pic];
             float cover = pc ? OpacityAt(*pc, currentTime - pc->startTime) : 1.0f;
+            float ox = pc ? pc->gsX : 0.0f;
+            float oy = pc ? pc->gsY : 0.0f;
+            float sc = pc ? pc->gsScale : 1.0f;
+            float asp = pc ? pc->gsAspect : 1.0f;
+            float rot = pc ? pc->gsRot : 0.0f;
+            if (pc) PoseClip(*pc, currentTime, ox, oy, sc, asp, rot, cover);
             BlitVideo(view0, view1, player->texture, player->width, player->height, view0, view1,
-                      pc ? pc->gsX : 0, pc ? pc->gsY : 0, pc ? pc->gsScale : 1, pc ? pc->gsAspect : 1, pc ? pc->gsRot : 0, false, cover);
+                      ox, oy, sc, asp, rot, false, cover);
         }
         activeGrade = nullptr;
         recordFit = false;
@@ -14066,7 +14616,9 @@ int main(int argc, char* argv[]) {
                 ImVec2 b = fitValid ? fitB : view1;
                 const Clip& gc = clips[clip];
                 float gsCover = gc.gsOpacity * OpacityAt(gc, currentTime - gc.startTime);
-                BlitKeyed(a, b, tex, gc.keySim, gc.keySoft, gc.keySpill, gc.gsX, gc.gsY, gc.gsScale, gsCover, gc.gsAspect, gc.gsRot);
+                float ox = gc.gsX, oy = gc.gsY, sc = gc.gsScale, asp = gc.gsAspect, rot = gc.gsRot;
+                PoseClip(gc, currentTime, ox, oy, sc, asp, rot, gsCover);
+                BlitKeyed(a, b, tex, gc.keySim, gc.keySoft, gc.keySpill, ox, oy, sc, gsCover, asp, rot);
                 if (!fitValid) { fitA = a; fitB = b; fitValid = true; }
             }
         };
@@ -14081,8 +14633,11 @@ int main(int argc, char* argv[]) {
             int mid = clips[previewPlate].mediaId;
             if (mid >= 0 && mid < (int)media.size() && media[mid].thumb) {
                 const Clip& pc = clips[previewPlate];
+                float cover = OpacityAt(pc, currentTime - pc.startTime);
+                float ox = pc.gsX, oy = pc.gsY, sc = pc.gsScale, asp = pc.gsAspect, rot = pc.gsRot;
+                PoseClip(pc, currentTime, ox, oy, sc, asp, rot, cover);
                 BlitVideo(view0, view1, media[mid].thumb, media[mid].thumbW, media[mid].thumbH, view0, view1,
-                          pc.gsX, pc.gsY, pc.gsScale, pc.gsAspect, pc.gsRot, true, OpacityAt(pc, currentTime - pc.startTime));
+                          ox, oy, sc, asp, rot, true, cover);
             }
         }
         DrawPreviewSubs(view0, view1);
