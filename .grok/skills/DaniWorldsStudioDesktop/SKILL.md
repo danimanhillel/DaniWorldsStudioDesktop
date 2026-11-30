@@ -141,9 +141,7 @@ In order, they asked for and accepted:
     back. A transition is not applied to every overlap. The **Transitions**
     tab (after Solids, child `libtrans`) is the only way in: select two clips
     that overlap on different video channels, then drag the card onto V1, V2,
-    or V3 (`TRANS` payload, index into `FxAt`). `ApplyFxToSelection` stores
-    `fxOut` on the lower-track clip and `fxDur` as the overlap length.
-    `TransitionForClip` returns true only when that pair has a known `fxOut`
+    or V3 (`TRANS` payload, index into `FxAt`). `ApplyFxToSelection` pairs the two selected clips that actually overlap, even when a third clip overlaps one of them for longer. It stores `fxOut` on the lower-track clip and `fxDur` as that overlap length. `FxPartner` matches that length, so playback uses the same pair. The overlap is drawn on both bars (amber band, both edges). A transition under a clip that does not fill the frame still plays behind it, in preview and export. `TransitionForClip` returns true only when that pair has a known `fxOut`
     and `t` is inside `[overlapStart, overlapEnd)`. A is the earlier clip,
     B the later one. At `t >= overlapEnd` it returns false and the survivor
     plays on the normal player. `drive` stays on B for the whole overlap so

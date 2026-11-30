@@ -6203,7 +6203,24 @@ void ExportSession::Step() {
         int partner = useFx ? ta : -1;
         int drive = useFx ? tb : top;
         bool gaps = FrontLeavesGaps(top, partner, plate, drive, (float)t, bg, nb);
-        if (gaps) {
+        bool bgFx = false;
+        int ba = -1, bb = -1;
+        float bp = 0;
+        std::string bid;
+        if (gaps && !useFx && nb == 2 && TransitionForClip(bg[1], (float)t, ba, bb, bp, bid)) {
+            if ((ba == bg[0] && bb == bg[1]) || (ba == bg[1] && bb == bg[0])) bgFx = true;
+        }
+        if (bgFx) {
+            static std::vector<uint8_t> frameA, frameB;
+            std::fill(canvas.begin(), canvas.end(), 0);
+            if (blitClip(ba, t)) frameA = canvas;
+            else frameA.assign(canvas.size(), 0);
+            std::fill(canvas.begin(), canvas.end(), 0);
+            if (blitClip(bb, t)) frameB = canvas;
+            else frameB.assign(canvas.size(), 0);
+            FxComposite(bid.c_str(), bp, canvas.data(), w, h,
+                        frameA.data(), w, h, frameB.data(), w, h);
+        } else if (gaps) {
             for (int i = 0; i < nb; i++) blitClip(bg[i], t);
         }
         if (useFx) {
@@ -9459,6 +9476,56 @@ static void RoutePreviewClip(float t, int& top, int& plate, int& drive) {
     fxActiveId = tid;
 }
 
+static float ClipOverlap(int i, int j, float& t0, float& t1) {
+    t0 = t1 = 0.0f;
+    if (i < 0 || j < 0 || i >= (int)clips.size() || j >= (int)clips.size()) return 0.0f;
+    t0 = std::max(clips[i].startTime, clips[j].startTime);
+    t1 = std::min(clips[i].startTime + clips[i].duration, clips[j].startTime + clips[j].duration);
+    return t1 - t0;
+}
+
+static bool FxKnownClip(int i) {
+    return i >= 0 && i < (int)clips.size() && !clips[i].fxOut.empty() && FxKnown(clips[i].fxOut.c_str());
+}
+
+int FxPartner(int i) {
+    if (i < 0 || i >= (int)clips.size() || clips[i].track >= 3) return -1;
+    int best = -1;
+    float bestScore = 1.0e9f;
+    for (int j = 0; j < (int)clips.size(); j++) {
+        if (j == i || clips[j].track >= 3 || clips[j].track == clips[i].track) continue;
+        float t0 = 0, t1 = 0;
+        float ov = ClipOverlap(i, j, t0, t1);
+        if (ov < 0.05f) continue;
+        int owner = (clips[i].track <= clips[j].track) ? i : j;
+        if (!FxKnownClip(owner) && !FxKnownClip(i) && !FxKnownClip(j)) continue;
+        int carrier = FxKnownClip(owner) ? owner : (FxKnownClip(i) ? i : j);
+        float score = std::fabs(ov - clips[carrier].fxDur);
+        score += std::abs(clips[j].track - clips[i].track) * 0.0001f;
+        if (score < bestScore) {
+            bestScore = score;
+            best = j;
+        }
+    }
+    return best;
+}
+
+static void DrawTransitionMark(ImDrawList* dl, ImVec2 cp0, ImVec2 cp1, int clip) {
+    if (!dl) return;
+    int other = FxPartner(clip);
+    if (other < 0) return;
+    float t0 = 0, t1 = 0;
+    if (ClipOverlap(clip, other, t0, t1) < 0.05f) return;
+    float x0 = cp0.x + (t0 - clips[clip].startTime) * pixelsPerSecond;
+    float x1 = cp0.x + (t1 - clips[clip].startTime) * pixelsPerSecond;
+    if (x0 < cp0.x) x0 = cp0.x;
+    if (x1 > cp1.x) x1 = cp1.x;
+    if (x1 - x0 < 3.0f) return;
+    dl->AddRectFilled(ImVec2(x0, cp0.y), ImVec2(x1, cp1.y), IM_COL32(255, 168, 32, 120));
+    dl->AddLine(ImVec2(x0, cp0.y), ImVec2(x0, cp1.y), IM_COL32(255, 220, 140, 255), 2.0f);
+    dl->AddLine(ImVec2(x1, cp0.y), ImVec2(x1, cp1.y), IM_COL32(255, 220, 140, 255), 2.0f);
+}
+
 int OverlapPartner(int i) {
     if (i < 0 || i >= (int)clips.size()) return -1;
     const Clip& a = clips[i];
@@ -9489,7 +9556,7 @@ bool TransitionForClip(int clip, float t, int& a, int& b, float& progress, std::
     progress = 0;
     id.clear();
     if (clip < 0 || clip >= (int)clips.size()) return false;
-    int other = OverlapPartner(clip);
+    int other = FxPartner(clip);
     if (other < 0) return false;
     auto known = [&](int i) {
         return !clips[i].fxOut.empty() && FxKnown(clips[i].fxOut.c_str());
@@ -9539,25 +9606,29 @@ int ApplyFxToSelection(const char* id, float dur) {
     (void)dur;
     int n = 0;
     std::vector<int> used;
-    for (int i : selection) {
-        if (i < 0 || i >= (int)clips.size()) continue;
-        int j = OverlapPartner(i);
-        if (j < 0 || !IsSelected(j)) continue;
-        int owner = (clips[i].track <= clips[j].track) ? i : j;
-        int other = (owner == i) ? j : i;
-        if (std::find(used.begin(), used.end(), owner) != used.end()) continue;
-        used.push_back(owner);
-        if (id && id[0] && FxKnown(id)) {
+    for (int a = 0; a < (int)selection.size(); a++) {
+        int i = selection[a];
+        if (i < 0 || i >= (int)clips.size() || clips[i].track >= 3) continue;
+        for (int b = a + 1; b < (int)selection.size(); b++) {
+            int j = selection[b];
+            if (j < 0 || j >= (int)clips.size() || clips[j].track >= 3 || clips[j].track == clips[i].track) continue;
             float t0 = std::max(clips[i].startTime, clips[j].startTime);
             float t1 = std::min(clips[i].startTime + clips[i].duration, clips[j].startTime + clips[j].duration);
-            clips[owner].fxOut = id;
-            clips[owner].fxDur = std::max(0.05f, t1 - t0);
-            clips[other].fxOut.clear();
-        } else {
-            clips[i].fxOut.clear();
-            clips[j].fxOut.clear();
+            if (!(t1 > t0 + 0.02f)) continue;
+            int owner = (clips[i].track <= clips[j].track) ? i : j;
+            int other = (owner == i) ? j : i;
+            if (std::find(used.begin(), used.end(), owner) != used.end()) continue;
+            used.push_back(owner);
+            if (id && id[0] && FxKnown(id)) {
+                clips[owner].fxOut = id;
+                clips[owner].fxDur = std::max(0.05f, t1 - t0);
+                clips[other].fxOut.clear();
+            } else {
+                clips[i].fxOut.clear();
+                clips[j].fxOut.clear();
+            }
+            n++;
         }
-        n++;
     }
     return n;
 }
@@ -12860,7 +12931,7 @@ int main(int argc, char* argv[]) {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Transitions")) {
-            ImGui::TextDisabled("Select two overlapping clips, then drag");
+            ImGui::TextDisabled("Shift-click two overlapping clips, then drag");
             EnsureTransPlates();
             ImGui::BeginChild("libtrans", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
             ImVec2 transClip0 = ImGui::GetWindowPos();
@@ -13648,7 +13719,7 @@ int main(int argc, char* argv[]) {
                     ClipEffect* fx = FxAt(fxIdx);
                     if (fx) {
                         int n = ApplyFxToSelection(fx->id(), 1.0f);
-                        previewStatus = n ? std::string(fx->label()) + " on the overlap" : "Select two overlapping clips";
+                        previewStatus = n ? std::string(fx->label()) + " on the overlap" : "Shift-click both overlapping clips";
                     }
                 } else if (anim && anim->DataSize == (int)sizeof(int)) {
                     int kind = *(const int*)anim->Data;
@@ -13706,6 +13777,7 @@ int main(int argc, char* argv[]) {
                     if (tw > 10.0f)
                         DrawThumb(tdl, cp0, ImVec2(cp0.x + tw, cp1.y), trackClip0, trackClip1, media[mid].thumb, media[mid].thumbW, media[mid].thumbH);
                 }
+                if (t < 3) DrawTransitionMark(tdl, cp0, cp1, i);
                 if (audioLane) {
                     DrawClipBody(tdl, cp0, cp1, clips[i]);
                     DrawVolumeLine(tdl, cp0, cp1, clips[i]);
@@ -15177,7 +15249,49 @@ int main(int argc, char* argv[]) {
         if (const BusSegment* bs = BusAt(currentTime)) AddGrade(previewGrade, *bs);
         previewGradeOn = BusActive(previewGrade);
         activeGrade = previewGradeOn ? &previewGrade : nullptr;
-        for (int bi = 0; bi < bgShowN; bi++) DrawBackgroundClip(bgShow[bi], view0, view1);
+        bool drewBgFx = false;
+        if (fxOther < 0 && bgShowN == 2) {
+            int ba = -1, bb = -1;
+            float bp = 0;
+            std::string bid;
+            if (TransitionForClip(bgShow[1], currentTime, ba, bb, bp, bid)
+                && ((ba == bgShow[0] && bb == bgShow[1]) || (ba == bgShow[1] && bb == bgShow[0]))) {
+                auto takeBg = [&](int clip, GLuint& tex, int& tw, int& th) -> bool {
+                    tex = 0; tw = 0; th = 0;
+                    if (clip < 0 || clip >= (int)clips.size()) return false;
+                    if (clip == playingClipUnder && playerUnder && playerUnder->hasFrame && playerUnder->texture) {
+                        tex = playerUnder->texture; tw = playerUnder->width; th = playerUnder->height; return true;
+                    }
+                    if (clip == playingClipB && playerB && playerB->hasFrame && playerB->texture) {
+                        tex = playerB->texture; tw = playerB->width; th = playerB->height; return true;
+                    }
+                    if (clip == playingClip && player && player->hasFrame && player->texture) {
+                        tex = player->texture; tw = player->width; th = player->height; return true;
+                    }
+                    int mid = clips[clip].mediaId;
+                    if (mid >= 0 && mid < (int)media.size() && media[mid].thumb) {
+                        tex = media[mid].thumb; tw = media[mid].thumbW; th = media[mid].thumbH; return tex != 0;
+                    }
+                    return false;
+                };
+                GLuint ta = 0, tb = 0;
+                int aw = 0, ah = 0, bw = 0, bh = 0;
+                if (takeBg(ba, ta, aw, ah) && takeBg(bb, tb, bw, bh)) {
+                    FxLook look;
+                    FxEvaluate(bid.c_str(), bp, look);
+                    bool rec = recordFit;
+                    recordFit = false;
+                    const BusSegment* savedGrade = activeGrade;
+                    activeGrade = nullptr;
+                    BlitFxPair(view0, view1, ta, aw, ah, tb, bw, bh, look, &clips[ba], &clips[bb]);
+                    activeGrade = savedGrade;
+                    recordFit = rec;
+                    drewBgFx = true;
+                }
+            }
+        }
+        if (!drewBgFx)
+            for (int bi = 0; bi < bgShowN; bi++) DrawBackgroundClip(bgShow[bi], view0, view1);
         if (fxOther >= 0 && player && playerB && player->hasFrame && playerB->hasFrame && player->texture && playerB->texture) {
             int drawA = -1, drawB = -1;
             float prog = 0;
