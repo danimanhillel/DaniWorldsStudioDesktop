@@ -2918,14 +2918,21 @@ static void AnimDefaults(int kind, int& dir, float& speed, int& fadeOut, float& 
     else if (kind == 2) { fadeOut = 0; }
     else if (kind == 4) { spin = 180.0f; }
     else if (kind == 5) { fadeOut = 0; }
-    else if (kind == 6) { dir = 0; spin = 75.0f; fadeOut = 0; }
+    else if (kind == 6) { dir = 0; fadeOut = 0; }
     else if (kind == 7) { dir = 0; speed = 1.6f; fadeOut = 0; }
     else if (kind == 8) { dir = 3; }
-    else if (kind == 9) { zoom = 1.7f; fadeOut = 0; }
-    else if (kind == 10) { spin = 20.0f; fadeOut = 0; }
+    else if (kind == 9) { fadeOut = 0; }
+    else if (kind == 10) { fadeOut = 0; }
     else if (kind == 11) { spin = 360.0f; }
     else if (kind == 12) { speed = 0.7f; }
-    else if (kind == 13) { zoom = 1.45f; fadeOut = 0; }
+    else if (kind == 13) { fadeOut = 0; }
+}
+
+static void MigrateAnimSliders(int kind, float& zoom, float& spin) {
+    if (kind == 6 && std::fabs(spin - 75.0f) < 0.05f) spin = 0.0f;
+    else if (kind == 9 && std::fabs(zoom - 1.7f) < 0.02f) zoom = 1.0f;
+    else if (kind == 10 && std::fabs(spin - 20.0f) < 0.05f) spin = 0.0f;
+    else if (kind == 13 && std::fabs(zoom - 1.45f) < 0.02f) zoom = 1.0f;
 }
 
 static void DirOf(int dir, float& dx, float& dy) {
@@ -3012,7 +3019,7 @@ static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, 
         m.alpha = inU * alpha;
     } else if (kind == 6) {
         float sign = (dir == 1 || dir == 3) ? -1.0f : 1.0f;
-        m.rot = sign * spin * hold;
+        m.rot = sign * 75.0f * hold;
         m.ox = dx * hold * 0.35f;
         m.oy = dy * hold * 0.15f;
         m.alpha = inU * alpha;
@@ -3022,11 +3029,11 @@ static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, 
         m.oy = dy * (1.0f - wip);
         m.alpha = (raw > 0.05f ? 1.0f : raw / 0.05f) * alpha;
     } else if (kind == 9) {
-        m.scale = zoom + (1.0f - zoom) * inU;
+        m.scale = 1.7f + (1.0f - 1.7f) * inU;
         m.alpha = inU * alpha;
     } else if (kind == 10) {
         m.aspect = 0.05f + 0.95f * inU;
-        m.rot = spin * hold;
+        m.rot = 20.0f * hold;
         m.alpha = (raw > 0.04f ? 1.0f : 0.0f) * alpha;
     } else if (kind == 11) {
         m.scale = 0.05f + (zoom - 0.05f) * inU;
@@ -3044,8 +3051,9 @@ static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, 
         float inn = local >= fin ? 1.0f : local / fin;
         m.alpha = inn * alpha;
     } else if (kind == 13) {
-        float sc = zoom;
-        if (raw < 0.45f) sc = zoom + (0.92f - zoom) * (raw / 0.45f);
+        float peak = 1.45f;
+        float sc = peak;
+        if (raw < 0.45f) sc = peak + (0.92f - peak) * (raw / 0.45f);
         else sc = 0.92f + 0.08f * ((raw - 0.45f) / 0.55f);
         m.scale = sc;
         m.alpha = (raw > 0.08f ? 1.0f : raw / 0.08f) * alpha;
@@ -3054,6 +3062,13 @@ static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, 
         m.oy = dy * hold * 0.35f + std::sin(local * 2.4f) * 0.035f * inU;
         m.scale = 0.98f + 0.02f * inU;
     }
+    if (kind != 2 && kind != 4 && kind != 5 && kind != 11) {
+        float land = zoom;
+        if (land < 0.05f) land = 0.05f;
+        m.scale *= land;
+    }
+    if (kind != 4 && kind != 11)
+        m.rot += spin;
     if (m.scale < 0.05f) m.scale = 0.05f;
     if (m.scale > 4.0f) m.scale = 4.0f;
     if (m.aspect < 0.05f) m.aspect = 0.05f;
@@ -7479,6 +7494,7 @@ static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, fl
     ImGui::SliderFloat("Spin", &spin, -360.0f, 360.0f, "%.0f");
     if (spin < -360.0f) spin = -360.0f;
     if (spin > 360.0f) spin = 360.0f;
+    ImGui::TextDisabled("Zoom is the size it keeps. Spin is the turn it keeps.");
     if (ImGui::Button("Clear motion")) kind = -1;
 }
 
@@ -11113,7 +11129,7 @@ bool SaveProject(const std::string& path) {
         fprintf(f, "G %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n",
                 c.gradeLight, c.gradeContrast, c.gradeWarm, c.gradeTint, c.gradeSat, c.gradeShadow, c.gradeGrain, c.gradeSharp);
         if (c.anim >= 0)
-            fprintf(f, "A %d %d %.3f %d %.3f %.3f\n", c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin);
+            fprintf(f, "A %d %d %.3f %d %.3f %.3f 1\n", c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin);
     }
     for (const auto& b : bus) {
         fprintf(f, "B %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
@@ -11150,7 +11166,7 @@ bool SaveProject(const std::string& path) {
             card.fill[0], card.fill[1], card.fill[2], card.edge[0], card.edge[1], card.edge[2],
             card.edgeAmt, card.shade, card.face, card.scriptLine, a.c_str(), b.c_str(), card.typeScale);
         if (card.anim >= 0)
-            fprintf(f, "\t%d %d %.3f %d %.3f %.3f", card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin);
+            fprintf(f, "\t%d %d %.3f %d %.3f %.3f 1", card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin);
         if (std::fabs(card.rot) > 0.05f)
             fprintf(f, "\tR%.2f", card.rot);
         if (std::fabs(card.shadeThick - 1.0f) > 0.02f)
@@ -11700,9 +11716,10 @@ bool LoadProject(const std::string& path) {
                 cl.gradeSharp = Clamp01(h);
             }
         } else if (line[0] == 'A' && line[1] == ' ' && !clips.empty()) {
-            int kind = -1, dir = 0, out = 1;
+            int kind = -1, dir = 0, out = 1, modern = 0;
             float speed = 1.0f, zoom = 1.0f, spin = 0.0f;
-            if (sscanf(line, "A %d %d %f %d %f %f", &kind, &dir, &speed, &out, &zoom, &spin) >= 1) {
+            int n = sscanf(line, "A %d %d %f %d %f %f %d", &kind, &dir, &speed, &out, &zoom, &spin, &modern);
+            if (n >= 1) {
                 Clip& cl = clips.back();
                 if (kind < 0 || kind >= kAnimCount) cl.anim = -1;
                 else {
@@ -11716,9 +11733,10 @@ bool LoadProject(const std::string& path) {
                     cl.animOut = out ? 1 : 0;
                     if (zoom < 0.2f) zoom = 0.2f;
                     if (zoom > 2.5f) zoom = 2.5f;
-                    cl.animZoom = zoom;
                     if (spin < -360.0f) spin = -360.0f;
                     if (spin > 360.0f) spin = 360.0f;
+                    if (n < 7) MigrateAnimSliders(kind, zoom, spin);
+                    cl.animZoom = zoom;
                     cl.animSpin = spin;
                 }
             }
@@ -11835,10 +11853,10 @@ bool LoadProject(const std::string& path) {
                             if (motion[0] == 'R' || motion[0] == 'r') {
                                 rotTxt = motion;
                             } else {
-                                int ak = -1, ad = 0, ao = 1;
+                                int ak = -1, ad = 0, ao = 1, modern = 0;
                                 float aspd = 1.0f, az = 1.0f, ar = 0.0f;
-                                if (sscanf(motion, "%d %d %f %d %f %f", &ak, &ad, &aspd, &ao, &az, &ar) >= 1
-                                    && ak >= 0 && ak < kAnimCount) {
+                                int got = sscanf(motion, "%d %d %f %d %f %f %d", &ak, &ad, &aspd, &ao, &az, &ar, &modern);
+                                if (got >= 1 && ak >= 0 && ak < kAnimCount) {
                                     card.anim = ak;
                                     if (ad < 0) ad = 0;
                                     if (ad > 3) ad = 3;
@@ -11849,9 +11867,10 @@ bool LoadProject(const std::string& path) {
                                     card.animOut = ao ? 1 : 0;
                                     if (az < 0.2f) az = 0.2f;
                                     if (az > 2.5f) az = 2.5f;
-                                    card.animZoom = az;
                                     if (ar < -360.0f) ar = -360.0f;
                                     if (ar > 360.0f) ar = 360.0f;
+                                    if (got < 7) MigrateAnimSliders(ak, az, ar);
+                                    card.animZoom = az;
                                     card.animSpin = ar;
                                 }
                                 const char* tab4 = strchr(motion, '\t');
