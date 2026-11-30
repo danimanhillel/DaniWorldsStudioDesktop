@@ -4806,13 +4806,72 @@ static void ActiveSubs(float t, std::vector<int>& ids) {
     }
 }
 
+struct TitleRecipe {
+    const char* name;
+    const char* text;
+    const char* sub;
+    float x, y, dur;
+    float sizeK, subK, track;
+    int align, bar, above, face, script;
+    float fr, fg, fb;
+    float er, eg, eb;
+    float edgeAmt, shade;
+    int rule, frame, ghost;
+};
+
+static const TitleRecipe kTitleMore[] = {
+    {"Chapter", "Chapter", "One", 0.50f, 0.42f, 4.5f, 0.058f, 0.026f, 0.16f, 0, 0, 1, 0, 0, 0.93f, 0.88f, 0.74f, 0.40f, 0.32f, 0.18f, 0.000f, 0.22f, 3, 0, 0},
+    {"Epigraph", "Still", "", 0.50f, 0.62f, 5.0f, 0.040f, 0.024f, 0.02f, 0, 0, 0, 2, 0, 0.90f, 0.86f, 0.78f, 0.20f, 0.16f, 0.10f, 0.000f, 0.30f, 0, 0, 0},
+    {"Novel", "Novel", "A story", 0.50f, 0.46f, 5.0f, 0.092f, 0.030f, 0.04f, 0, 0, 0, 3, 1, 0.96f, 0.91f, 0.78f, 0.30f, 0.22f, 0.12f, 0.008f, 0.28f, 1, 0, 0},
+    {"Folio", "iv", "", 0.14f, 0.12f, 3.5f, 0.028f, 0.020f, 0.20f, 1, 0, 0, 0, 0, 0.82f, 0.78f, 0.68f, 0.10f, 0.08f, 0.05f, 0.000f, 0.15f, 0, 0, 0},
+    {"Verse", "Line", "and line", 0.20f, 0.55f, 5.0f, 0.046f, 0.030f, 0.00f, 1, 0, 0, 2, 0, 0.95f, 0.90f, 0.80f, 0.25f, 0.18f, 0.10f, 0.000f, 0.32f, 0, 0, 0},
+    {"Colophon", "Colophon", "of the book", 0.50f, 0.78f, 5.0f, 0.044f, 0.024f, 0.08f, 0, 0, 0, 0, 1, 0.93f, 0.88f, 0.74f, 0.35f, 0.28f, 0.16f, 0.000f, 0.24f, 3, 0, 0},
+    {"Toon", "BOOM", "", 0.50f, 0.46f, 2.5f, 0.120f, 0.030f, 0.00f, 0, 0, 0, 3, 0, 1.00f, 0.86f, 0.15f, 0.12f, 0.05f, 0.02f, 0.040f, 0.35f, 0, 0, 0},
+    {"Sticker", "WOW", "hey", 0.50f, 0.70f, 3.0f, 0.070f, 0.032f, 0.00f, 0, 1, 0, 3, 0, 1.00f, 1.00f, 1.00f, 0.95f, 0.25f, 0.55f, 0.030f, 0.20f, 0, 0, 0},
+    {"Bubble", "Pop", "", 0.50f, 0.48f, 2.8f, 0.100f, 0.030f, 0.00f, 0, 0, 0, 3, 0, 0.35f, 0.88f, 1.00f, 1.00f, 1.00f, 1.00f, 0.028f, 0.30f, 0, 0, 0},
+    {"Fable", "a tale", "once", 0.50f, 0.50f, 5.0f, 0.064f, 0.032f, 0.00f, 0, 0, 1, 2, 0, 0.98f, 0.86f, 0.42f, 0.40f, 0.22f, 0.08f, 0.000f, 0.34f, 0, 0, 0},
+    {"Comic", "POW", "", 0.50f, 0.46f, 2.2f, 0.110f, 0.030f, 0.00f, 0, 0, 0, 3, 0, 1.00f, 1.00f, 1.00f, 0.02f, 0.02f, 0.02f, 0.046f, 0.15f, 0, 0, 1},
+    {"Candy", "Sweet", "", 0.50f, 0.48f, 3.5f, 0.080f, 0.030f, 0.00f, 0, 0, 0, 2, 0, 1.00f, 0.55f, 0.78f, 1.00f, 0.80f, 0.90f, 0.000f, 0.42f, 0, 0, 0},
+    {"Hud", "TARGET", "04", 0.50f, 0.50f, 3.5f, 0.050f, 0.024f, 0.18f, 0, 0, 0, 1, 0, 0.45f, 0.95f, 1.00f, 0.20f, 0.55f, 0.70f, 0.000f, 0.45f, 0, 1, 0},
+    {"Terminal", "ONLINE", "SYS", 0.50f, 0.80f, 4.0f, 0.046f, 0.022f, 0.10f, 0, 1, 0, 1, 0, 0.40f, 1.00f, 0.55f, 0.05f, 0.20f, 0.08f, 0.000f, 0.10f, 0, 0, 0},
+    {"Holo", "HOLO", "", 0.50f, 0.46f, 4.0f, 0.072f, 0.026f, 0.12f, 0, 0, 0, 1, 0, 0.55f, 0.95f, 1.00f, 0.25f, 0.55f, 1.00f, 0.000f, 0.70f, 0, 0, 1},
+    {"Alert", "WARNING", "", 0.50f, 0.50f, 3.0f, 0.060f, 0.024f, 0.10f, 0, 1, 0, 3, 0, 1.00f, 0.82f, 0.15f, 0.20f, 0.10f, 0.00f, 0.000f, 0.20f, 0, 2, 0},
+    {"Vector", "NODE", "17", 0.50f, 0.46f, 3.5f, 0.048f, 0.022f, 0.14f, 0, 0, 0, 1, 0, 0.65f, 0.78f, 1.00f, 0.30f, 0.40f, 0.70f, 0.000f, 0.35f, 0, 1, 0},
+    {"Orbit", "SECTOR", "9", 0.50f, 0.46f, 4.0f, 0.046f, 0.022f, 0.22f, 0, 0, 0, 1, 0, 0.90f, 0.95f, 1.00f, 0.55f, 0.75f, 0.90f, 0.000f, 0.30f, 0, 3, 0},
+    {"News", "Name", "Live", 0.50f, 0.84f, 4.0f, 0.042f, 0.024f, 0.02f, 0, 1, 0, 1, 0, 1.00f, 1.00f, 1.00f, 0.05f, 0.05f, 0.05f, 0.000f, 0.12f, 0, 0, 0},
+    {"Doc", "Subject", "City", 0.16f, 0.78f, 5.0f, 0.040f, 0.024f, 0.04f, 1, 0, 0, 1, 0, 0.96f, 0.96f, 0.96f, 0.80f, 0.80f, 0.80f, 0.000f, 0.28f, 1, 0, 0},
+    {"Impact", "NOW", "", 0.50f, 0.46f, 2.4f, 0.120f, 0.030f, 0.00f, 0, 0, 0, 3, 0, 1.00f, 1.00f, 1.00f, 0.00f, 0.00f, 0.00f, 0.020f, 0.65f, 0, 0, 0},
+    {"Siren", "BREAKING", "", 0.50f, 0.18f, 3.0f, 0.055f, 0.024f, 0.08f, 0, 1, 0, 3, 0, 1.00f, 0.28f, 0.22f, 0.20f, 0.02f, 0.02f, 0.000f, 0.18f, 0, 0, 0},
+    {"Field", "Unit", "04", 0.16f, 0.72f, 4.0f, 0.040f, 0.022f, 0.06f, 1, 0, 0, 1, 0, 0.86f, 0.82f, 0.62f, 0.30f, 0.28f, 0.16f, 0.000f, 0.30f, 0, 3, 0},
+    {"Reel", "Scene", "01", 0.50f, 0.50f, 4.0f, 0.070f, 0.026f, 0.06f, 0, 0, 0, 3, 0, 0.93f, 0.86f, 0.70f, 0.40f, 0.32f, 0.18f, 0.000f, 0.30f, 1, 0, 0},
+    {"Neon", "NEON", "", 0.50f, 0.46f, 3.5f, 0.090f, 0.028f, 0.06f, 0, 0, 0, 3, 0, 1.00f, 0.15f, 0.75f, 0.20f, 0.90f, 1.00f, 0.000f, 0.75f, 0, 0, 1},
+    {"Chrome", "STEEL", "", 0.50f, 0.46f, 3.5f, 0.090f, 0.028f, 0.08f, 0, 0, 0, 3, 0, 0.92f, 0.90f, 0.84f, 0.35f, 0.30f, 0.22f, 0.020f, 0.50f, 0, 0, 0},
+    {"Grid", "A-17", "GRID", 0.50f, 0.46f, 3.5f, 0.052f, 0.022f, 0.16f, 0, 0, 0, 1, 0, 0.50f, 1.00f, 0.85f, 0.15f, 0.45f, 0.40f, 0.000f, 0.35f, 0, 2, 0},
+    {"Glitch", "ERROR", "", 0.50f, 0.46f, 2.6f, 0.084f, 0.026f, 0.04f, 0, 0, 0, 3, 0, 1.00f, 1.00f, 1.00f, 1.00f, 0.20f, 0.85f, 0.000f, 0.20f, 0, 0, 1},
+    {"Future", "2084", "", 0.50f, 0.46f, 4.0f, 0.062f, 0.024f, 0.28f, 0, 0, 0, 1, 0, 0.90f, 0.95f, 1.00f, 0.40f, 0.70f, 1.00f, 0.000f, 0.22f, 0, 0, 0},
+    {"Eclipse", "VOID", "", 0.50f, 0.46f, 4.0f, 0.100f, 0.028f, 0.10f, 0, 0, 0, 3, 0, 0.96f, 0.96f, 0.98f, 0.05f, 0.05f, 0.08f, 0.018f, 0.55f, 0, 0, 0},
+};
+
+static const int kTitleKinds = 8 + (int)(sizeof(kTitleMore) / sizeof(kTitleMore[0]));
+
 static const char* TitleKindName(int kind) {
     static const char* names[] = {"Center", "Upper", "Lower", "Credits", "Side", "Corner", "Bar", "Closing"};
-    if (kind < 0 || kind > 7) return "Title";
-    return names[kind];
+    if (kind >= 0 && kind < 8) return names[kind];
+    if (kind >= 8 && kind < kTitleKinds) return kTitleMore[kind - 8].name;
+    return "Title";
 }
 
 static void TitleLook(TitleCard& t) {
+    if (t.kind >= 8 && t.kind < kTitleKinds) {
+        const TitleRecipe& r = kTitleMore[t.kind - 8];
+        t.fill[0] = r.fr; t.fill[1] = r.fg; t.fill[2] = r.fb;
+        t.edge[0] = r.er; t.edge[1] = r.eg; t.edge[2] = r.eb;
+        t.edgeAmt = r.edgeAmt;
+        t.shade = r.shade;
+        t.face = r.face;
+        t.scriptLine = r.script;
+        return;
+    }
     t.fill[0] = 0.96f; t.fill[1] = 0.91f; t.fill[2] = 0.78f;
     t.edge[0] = 0.10f; t.edge[1] = 0.07f; t.edge[2] = 0.04f;
     t.edgeAmt = 0.010f;
@@ -4849,6 +4908,15 @@ static void TitleLook(TitleCard& t) {
 
 static void TitleDefaults(TitleCard& t) {
     TitleLook(t);
+    if (t.kind >= 8 && t.kind < kTitleKinds) {
+        const TitleRecipe& r = kTitleMore[t.kind - 8];
+        t.text = r.text;
+        t.sub = r.sub;
+        t.x = r.x;
+        t.y = r.y;
+        t.duration = r.dur;
+        return;
+    }
     t.text = "Title";
     t.sub.clear();
     t.x = 0.5f;
@@ -4873,6 +4941,9 @@ struct TitlePlace {
     bool bar = false;
     bool subAbove = false;
     float track = 0.0f;
+    int rule = 0;
+    int frame = 0;
+    int ghost = 0;
 };
 
 static TitlePlace TitlePlaceOf(int kind, float frameH) {
@@ -4880,6 +4951,18 @@ static TitlePlace TitlePlaceOf(int kind, float frameH) {
     if (frameH < 40.0f) frameH = 40.0f;
     p.size = frameH * 0.098f;
     p.subSize = frameH * 0.038f;
+    if (kind >= 8 && kind < kTitleKinds) {
+        const TitleRecipe& r = kTitleMore[kind - 8];
+        p.size = frameH * r.sizeK;
+        p.subSize = frameH * r.subK;
+        p.track = r.track;
+        p.align = r.align;
+        p.bar = r.bar != 0;
+        p.subAbove = r.above != 0;
+        p.rule = r.rule;
+        p.frame = r.frame;
+        p.ghost = r.ghost;
+    }
     switch (kind) {
     case 1: p.size = frameH * 0.062f; p.track = 0.045f; break;
     case 2: p.size = frameH * 0.048f; p.subSize = frameH * 0.032f; p.bar = true; break;
@@ -5094,6 +5177,54 @@ static void TitlePaintCpu(uint8_t* canvas, int cw, int ch, int face, float size,
     TitleBlit(canvas, cw, ch, face, size, x, y, text, track, 0.0f, fr, fg, fb, 1.0f);
 }
 
+static void TitleMarksCpu(uint8_t* canvas, int cw, int ch, float x0, float y0, float x1, float y1,
+                          float weight, int rule, int frame, const float col[3]) {
+    if (!canvas || (!rule && !frame) || !col) return;
+    unsigned char r = UnitByte(col[0]);
+    unsigned char g = UnitByte(col[1]);
+    unsigned char b = UnitByte(col[2]);
+    float t = weight < 1.0f ? 1.0f : weight;
+    auto solid = [&](float ax, float ay, float bx, float by) {
+        int ix0 = (int)std::floor(ax < bx ? ax : bx);
+        int iy0 = (int)std::floor(ay < by ? ay : by);
+        int ix1 = (int)std::ceil(ax > bx ? ax : bx);
+        int iy1 = (int)std::ceil(ay > by ? ay : by);
+        if (ix1 <= ix0) ix1 = ix0 + 1;
+        if (iy1 <= iy0) iy1 = iy0 + 1;
+        for (int yy = iy0; yy < iy1; yy++) {
+            if (yy < 0 || yy >= ch) continue;
+            for (int xx = ix0; xx < ix1; xx++) {
+                if (xx < 0 || xx >= cw) continue;
+                BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, r, g, b, 0.92f);
+            }
+        }
+    };
+    if (rule == 1 || rule == 3) solid(x0, y1, x1, y1 + t);
+    if (rule == 2 || rule == 3) solid(x0, y0 - t, x1, y0);
+    float arm = (x1 - x0) * 0.18f;
+    if (arm < t * 3.0f) arm = t * 3.0f;
+    if (frame == 1) {
+        solid(x0, y0, x0 + arm, y0 + t);
+        solid(x0, y0, x0 + t, y0 + arm);
+        solid(x1 - arm, y0, x1, y0 + t);
+        solid(x1 - t, y0, x1, y0 + arm);
+        solid(x0, y1 - t, x0 + arm, y1);
+        solid(x0, y1 - arm, x0 + t, y1);
+        solid(x1 - arm, y1 - t, x1, y1);
+        solid(x1 - t, y1 - arm, x1, y1);
+    } else if (frame == 2) {
+        solid(x0, y0, x1, y0 + t);
+        solid(x0, y1 - t, x1, y1);
+        solid(x0, y0, x0 + t, y1);
+        solid(x1 - t, y0, x1, y1);
+    } else if (frame == 3) {
+        float mid = (y0 + y1) * 0.5f;
+        float h = (y1 - y0) * 0.35f;
+        solid(x0, mid - h, x0 + t, mid + h);
+        solid(x1 - t, mid - h, x1, mid + h);
+    }
+}
+
 static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
     if (!canvas || cw < 8 || ch < 8 || fontAtlas.empty()) return;
     for (int i = 0; i < (int)titles.size(); i++) {
@@ -5132,10 +5263,22 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
             }
             FillBar(canvas, cw, ch, x0, (int)(y - place.size * 0.2f), x1, (int)(y + block + place.size * 0.15f), 0.72f);
         }
+        float markX0 = left - place.size * 0.28f;
+        float markX1 = left + widest + place.size * 0.28f;
+        if (place.align == 0) {
+            markX0 = ax - widest * 0.5f - place.size * 0.42f;
+            markX1 = ax + widest * 0.5f + place.size * 0.42f;
+        }
+        float markY0 = y - place.size * 0.08f;
+        float markY1 = y + block - place.size * 0.02f;
+        if (place.rule || place.frame)
+            TitleMarksCpu(canvas, cw, ch, markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, card.fill);
         auto one = [&](const std::string& s, int face, float sz, float yy, float track) {
             if (s.empty()) return;
             float w = TitleWidth(face, sz, s, track);
             float x = place.align == 1 ? left : ax - w * 0.5f;
+            if (place.ghost)
+                TitlePaintCpu(canvas, cw, ch, face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f);
             TitlePaintCpu(canvas, cw, ch, face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade);
         };
         if (place.subAbove) {
@@ -6508,6 +6651,66 @@ static void DrawAnimCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
 
 static void DrawTitleCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
     if (!dl) return;
+    if (kind >= 8 && kind < kTitleKinds) {
+        const TitleRecipe& r = kTitleMore[kind - 8];
+        int br = (int)(r.fr * 28.0f + 8.0f);
+        int bgc = (int)(r.fg * 28.0f + 8.0f);
+        int bb = (int)(r.fb * 32.0f + 10.0f);
+        dl->AddRectFilled(p0, p1, IM_COL32(br, bgc, bb, 255), 2.0f);
+        dl->PushClipRect(p0, p1, true);
+        float w = p1.x - p0.x;
+        float h = p1.y - p0.y;
+        ImFont* font = FaceFont(r.face);
+        if (!font) font = ImGui::GetFont();
+        float big = std::max(10.0f, h * 0.30f);
+        ImVec2 ts = font->CalcTextSizeA(big, 100000.0f, 0.0f, r.text);
+        if (ts.x > w * 0.86f && ts.x > 1.0f) big *= (w * 0.86f) / ts.x;
+        ts = font->CalcTextSizeA(big, 100000.0f, 0.0f, r.text);
+        float x = (p0.x + p1.x - ts.x) * 0.5f;
+        float y = (p0.y + p1.y - big) * 0.5f;
+        if (r.bar) {
+            dl->AddRectFilled(ImVec2(p0.x, y - h * 0.08f), ImVec2(p1.x, y + big + h * 0.08f), IM_COL32(8, 10, 14, 210));
+        }
+        int cr = (int)UnitByte(r.fr);
+        int cg = (int)UnitByte(r.fg);
+        int cb = (int)UnitByte(r.fb);
+        if (r.ghost) {
+            int er = (int)UnitByte(r.er);
+            int eg = (int)UnitByte(r.eg);
+            int eb = (int)UnitByte(r.eb);
+            dl->AddText(font, big, ImVec2(x - 2.0f, y), IM_COL32(er, eg, eb, 200), r.text);
+        }
+        dl->AddText(font, big, ImVec2(x + 1.0f, y + 1.0f), IM_COL32(0, 0, 0, 90), r.text);
+        dl->AddText(font, big, ImVec2(x, y), IM_COL32(cr, cg, cb, 255), r.text);
+        if (r.rule == 1 || r.rule == 3)
+            dl->AddLine(ImVec2(p0.x + w * 0.12f, y + big + 2.0f), ImVec2(p1.x - w * 0.12f, y + big + 2.0f), IM_COL32(cr, cg, cb, 220), 1.0f);
+        if (r.rule == 2 || r.rule == 3)
+            dl->AddLine(ImVec2(p0.x + w * 0.12f, y - 3.0f), ImVec2(p1.x - w * 0.12f, y - 3.0f), IM_COL32(cr, cg, cb, 220), 1.0f);
+        if (r.frame) {
+            ImVec2 a(p0.x + 4.0f, p0.y + 4.0f);
+            ImVec2 b(p1.x - 4.0f, p1.y - 4.0f);
+            ImU32 lc = IM_COL32(cr, cg, cb, 210);
+            if (r.frame == 2) dl->AddRect(a, b, lc, 0.0f, 0, 1.0f);
+            else if (r.frame == 3) {
+                float mid = (a.y + b.y) * 0.5f;
+                dl->AddLine(ImVec2(a.x, mid - 6.0f), ImVec2(a.x, mid + 6.0f), lc, 1.2f);
+                dl->AddLine(ImVec2(b.x, mid - 6.0f), ImVec2(b.x, mid + 6.0f), lc, 1.2f);
+            } else {
+                float arm = w * 0.16f;
+                dl->AddLine(ImVec2(a.x, a.y), ImVec2(a.x + arm, a.y), lc, 1.2f);
+                dl->AddLine(ImVec2(a.x, a.y), ImVec2(a.x, a.y + arm * 0.6f), lc, 1.2f);
+                dl->AddLine(ImVec2(b.x, a.y), ImVec2(b.x - arm, a.y), lc, 1.2f);
+                dl->AddLine(ImVec2(b.x, a.y), ImVec2(b.x, a.y + arm * 0.6f), lc, 1.2f);
+                dl->AddLine(ImVec2(a.x, b.y), ImVec2(a.x + arm, b.y), lc, 1.2f);
+                dl->AddLine(ImVec2(a.x, b.y), ImVec2(a.x, b.y - arm * 0.6f), lc, 1.2f);
+                dl->AddLine(ImVec2(b.x, b.y), ImVec2(b.x - arm, b.y), lc, 1.2f);
+                dl->AddLine(ImVec2(b.x, b.y), ImVec2(b.x, b.y - arm * 0.6f), lc, 1.2f);
+            }
+        }
+        dl->PopClipRect();
+        dl->AddRect(p0, p1, IM_COL32(78, 82, 96, 255), 2.0f);
+        return;
+    }
     ImU32 bg = IM_COL32(16, 34, 26, 255);
     if (kind == 7 || kind == 3) bg = IM_COL32(16, 20, 46, 255);
     if (kind == 2 || kind == 6) bg = IM_COL32(10, 12, 16, 255);
@@ -7206,6 +7409,42 @@ static void TitlePaintGL(int face, float size, float x, float y, const std::stri
     glEnd();
 }
 
+static void TitleMarksGL(float x0, float y0, float x1, float y1, float weight, int rule, int frame, const float col[3]) {
+    if ((!rule && !frame) || !col) return;
+    glDisable(GL_TEXTURE_2D);
+    glColor4f(col[0], col[1], col[2], 0.92f);
+    float t = weight < 1.0f ? 1.0f : weight;
+    auto solid = [&](float ax, float ay, float bx, float by) {
+        glBegin(GL_QUADS);
+        glVertex2f(ax, ay); glVertex2f(bx, ay); glVertex2f(bx, by); glVertex2f(ax, by);
+        glEnd();
+    };
+    if (rule == 1 || rule == 3) solid(x0, y1, x1, y1 + t);
+    if (rule == 2 || rule == 3) solid(x0, y0 - t, x1, y0);
+    float arm = (x1 - x0) * 0.18f;
+    if (arm < t * 3.0f) arm = t * 3.0f;
+    if (frame == 1) {
+        solid(x0, y0, x0 + arm, y0 + t);
+        solid(x0, y0, x0 + t, y0 + arm);
+        solid(x1 - arm, y0, x1, y0 + t);
+        solid(x1 - t, y0, x1, y0 + arm);
+        solid(x0, y1 - t, x0 + arm, y1);
+        solid(x0, y1 - arm, x0 + t, y1);
+        solid(x1 - arm, y1 - t, x1, y1);
+        solid(x1 - t, y1 - arm, x1, y1);
+    } else if (frame == 2) {
+        solid(x0, y0, x1, y0 + t);
+        solid(x0, y1 - t, x1, y1);
+        solid(x0, y0, x0 + t, y1);
+        solid(x1 - t, y0, x1, y1);
+    } else if (frame == 3) {
+        float mid = (y0 + y1) * 0.5f;
+        float h = (y1 - y0) * 0.35f;
+        solid(x0, mid - h, x0 + t, mid + h);
+        solid(x1 - t, mid - h, x1, mid + h);
+    }
+}
+
 void DrawPreviewSubs(ImVec2 pic0, ImVec2 pic1) {
     std::vector<int> ids;
     ActiveSubs(currentTime, ids);
@@ -7372,10 +7611,25 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
         }
+        float markX0 = left - place.size * 0.28f;
+        float markX1 = left + widest + place.size * 0.28f;
+        if (place.align == 0) {
+            markX0 = ax - widest * 0.5f - place.size * 0.42f;
+            markX1 = ax + widest * 0.5f + place.size * 0.42f;
+        }
+        float markY0 = y - place.size * 0.08f;
+        float markY1 = y + block - place.size * 0.02f;
+        if (place.rule || place.frame) {
+            TitleMarksGL(markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, card.fill);
+            glEnable(GL_TEXTURE_2D);
+            glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
+        }
         auto one = [&](const std::string& s, int face, float sz, float yy, float track) {
             if (s.empty()) return;
             float w = TitleWidth(face, sz, s, track);
             float x = place.align == 1 ? left : ax - w * 0.5f;
+            if (place.ghost)
+                TitlePaintGL(face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f);
             TitlePaintGL(face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade);
         };
         float top = y;
@@ -10325,7 +10579,7 @@ bool LoadProject(const std::string& path) {
                 std::string body = rest;
                 TrimLine(body);
                 TitleCard card;
-                card.kind = kind < 0 ? 0 : (kind > 7 ? 7 : kind);
+                card.kind = kind < 0 ? 0 : (kind >= kTitleKinds ? kTitleKinds - 1 : kind);
                 card.start = st < 0 ? 0 : st;
                 card.duration = dur < 0.2f ? 0.2f : dur;
                 card.x = x < 0.02f ? 0.02f : (x > 0.98f ? 0.98f : x);
@@ -11292,7 +11546,7 @@ int main(int argc, char* argv[]) {
             float gap = 6.0f;
             float cellW = std::max(70.0f, (ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f);
             float thumbH = cellW * 9.0f / 16.0f;
-            for (int i = 0; i < 8; i++) {
+            for (int i = 0; i < kTitleKinds; i++) {
                 if (i % 3 != 0) ImGui::SameLine(0, gap);
                 ImGui::PushID(9100 + i);
                 ImGui::BeginGroup();
@@ -11832,7 +12086,7 @@ int main(int argc, char* argv[]) {
             if (payload && payload->DataSize == (int)sizeof(int)) {
                 int kind = *(const int*)payload->Data;
                 if (kind < 0) kind = 0;
-                if (kind > 7) kind = 7;
+                if (kind > kTitleKinds - 1) kind = kTitleKinds - 1;
                 TitleCard card;
                 card.kind = kind;
                 TitleDefaults(card);
