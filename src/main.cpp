@@ -390,6 +390,7 @@ bool titlePanelHolds = false;
 bool animOpen = false;
 bool animPanelHolds = false;
 int animClip = -1;
+int animTitle = -1;
 float titlesOriginX = 0.0f;
 ImVec4 titlePanelRect(0, 0, 0, 0);
 ImVec4 animPanelRect(0, 0, 0, 0);
@@ -12754,6 +12755,8 @@ int main(int argc, char* argv[]) {
                         DeleteSelectedMedia();
                     } else if (!clipsOn && !subsOn && selectedTitle >= 0 && selectedTitle < (int)titles.size()) {
                         titles.erase(titles.begin() + selectedTitle);
+                        if (animTitle == selectedTitle) animTitle = -1;
+                        else if (animTitle > selectedTitle) animTitle--;
                         selectedTitle = -1;
                         titleEditorOpen = false;
                         titleEditId = -1;
@@ -13566,6 +13569,7 @@ int main(int argc, char* argv[]) {
                     clips[i].anim = kind;
                     SelectOnly(i);
                     animClip = i;
+                    animTitle = -1;
                     animOpen = true;
                     openedPanelThisFrame = true;
                     break;
@@ -13724,9 +13728,12 @@ int main(int argc, char* argv[]) {
                     if (m.x < x || m.x > x + w || m.y < textStart.y || m.y > textStart.y + laneH - 8) continue;
                     AnimDefaults(kind, titles[i].animDir, titles[i].animSpeed, titles[i].animOut, titles[i].animZoom, titles[i].animSpin);
                     titles[i].anim = kind;
+                    titles[i].animOpacity = 1.0f;
                     UnselectAll();
                     selectedTitle = i;
-                    titleEditorOpen = true;
+                    animTitle = i;
+                    animClip = -1;
+                    animOpen = true;
                     titleEditId = -1;
                     openedPanelThisFrame = true;
                     break;
@@ -13746,11 +13753,23 @@ int main(int argc, char* argv[]) {
                     xdl->AddRect(cp0, cp1, IM_COL32(210, 230, 255, 255), 3.0f, 0, 2.0f);
                 std::string label = titles[i].text.empty() ? TitleKindName(titles[i].kind) : titles[i].text.substr(0, 22);
                 if (HasHebrew(label)) label = ReverseUtf8(label);
+                if (titles[i].anim >= 0) {
+                    label += " ";
+                    label += AnimName(titles[i].anim);
+                }
                 xdl->AddText(ImVec2(cp0.x + 6, cp0.y + 4), IM_COL32(240, 246, 255, 240), label.c_str());
                 if (!ImGui::IsMouseHoveringRect(cp0, cp1) || TimelinePointerBusy()) continue;
                 ateTitle = true;
                 ImVec2 mouse = ImGui::GetMousePos();
                 if (mouse.x < cp0.x + 8 || mouse.x > cp1.x - 8) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                if (ImGui::IsMouseClicked(1)) {
+                    UnselectAll();
+                    selectedTitle = i;
+                    animTitle = i;
+                    animClip = -1;
+                    animOpen = true;
+                    openedPanelThisFrame = true;
+                }
                 if (ImGui::IsMouseClicked(0)) {
                     UnselectAll();
                     selectedTitle = i;
@@ -13878,6 +13897,7 @@ int main(int argc, char* argv[]) {
                         clips[i].anim = kind;
                         SelectOnly(i);
                         animClip = i;
+                        animTitle = -1;
                         animOpen = true;
                         openedPanelThisFrame = true;
                         break;
@@ -14714,6 +14734,7 @@ int main(int argc, char* argv[]) {
                 if (c.mediaId >= 0 && c.mediaId < (int)media.size() && media[c.mediaId].type != "audio") {
                     if (ImGui::MenuItem("Animation")) {
                         animClip = contextClip;
+                        animTitle = -1;
                         animOpen = true;
                         openedPanelThisFrame = true;
                     }
@@ -15131,14 +15152,20 @@ int main(int argc, char* argv[]) {
             if (!open) titleEditorOpen = false;
         }
         animPanelHolds = false;
-        if (animOpen && animClip >= 0 && animClip < (int)clips.size()) {
+        if (animOpen && ((animTitle >= 0 && animTitle < (int)titles.size()) || (animClip >= 0 && animClip < (int)clips.size()))) {
             PlacePanel(0.0f);
             bool open = true;
             if (ClickOutsidePanels()) open = false;
             if (ImGui::Begin("Animation", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
-                Clip& c = clips[animClip];
-                ImGui::TextDisabled("Video and stills. Drag a card, or pick one here.");
-                DrawMotionFields(c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin, c.animOpacity);
+                if (animTitle >= 0 && animTitle < (int)titles.size()) {
+                    TitleCard& card = titles[animTitle];
+                    ImGui::TextDisabled("Title. Drag a card, or pick one here.");
+                    DrawMotionFields(card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin, card.animOpacity);
+                } else {
+                    Clip& c = clips[animClip];
+                    ImGui::TextDisabled("Video and stills. Drag a card, or pick one here.");
+                    DrawMotionFields(c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin, c.animOpacity);
+                }
                 ImVec2 w0 = ImGui::GetWindowPos();
                 animPanelRect = ImVec4(w0.x, w0.y, w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
                 animPanelHolds = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
