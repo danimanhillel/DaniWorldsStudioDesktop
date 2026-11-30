@@ -393,6 +393,8 @@ Only while the Transform panel is open **and** the clip is on screen
 | 3 | Top rotate |
 | 4 | Right-edge aspect |
 
+Position X and Y are **-2 to 2**. That is the slider, the preview drag, a saved Transform or Green screen look, and the `K` line. Do not clamp them back to -1..1.
+
 `xformHolds` is true when the panel is hovered, **or** when
 `ActiveIdWindow` is that Transform window and any item is active. Clear
 `xformDrag` in `ClearTimelineDrags`, when the panel closes, and on mouse-up.

@@ -4191,8 +4191,8 @@ static bool FxSlider(OverlayFx& o, const char* label, float* v, int channel, flo
 }
 
 static void DrawPictureControls(Clip& c) {
-    SliderTyped("Position X", &c.gsX, -1.0f, 1.0f, "%.2f");
-    SliderTyped("Position Y", &c.gsY, -1.0f, 1.0f, "%.2f");
+    SliderTyped("Position X", &c.gsX, -2.0f, 2.0f, "%.2f");
+    SliderTyped("Position Y", &c.gsY, -2.0f, 2.0f, "%.2f");
     if (SliderTyped("Size", &c.gsScale, 0.05f, 4.0f, "%.2f")) c.gsFit = 2;
     if (SliderTyped("Aspect", &c.gsAspect, 0.25f, 4.0f, "%.2f")) c.gsFit = 2;
     SliderTyped("Rotate", &c.gsRot, -180.0f, 180.0f, "%.1f");
@@ -7340,10 +7340,10 @@ static void DragXform(int clip, int top) {
         c.gsAspect += along / (pw * 0.5f * std::max(0.05f, c.gsScale));
         c.gsFit = 2;
     }
-    if (c.gsX < -1.0f) c.gsX = -1.0f;
-    if (c.gsX > 1.0f) c.gsX = 1.0f;
-    if (c.gsY < -1.0f) c.gsY = -1.0f;
-    if (c.gsY > 1.0f) c.gsY = 1.0f;
+    if (c.gsX < -2.0f) c.gsX = -2.0f;
+    if (c.gsX > 2.0f) c.gsX = 2.0f;
+    if (c.gsY < -2.0f) c.gsY = -2.0f;
+    if (c.gsY > 2.0f) c.gsY = 2.0f;
     if (c.gsScale < 0.05f) c.gsScale = 0.05f;
     if (c.gsScale > 4.0f) c.gsScale = 4.0f;
     if (c.gsAspect < 0.25f) c.gsAspect = 0.25f;
@@ -10816,8 +10816,8 @@ static bool ReadXformLook(const std::string& path, Clip& c) {
     float x, y, size, aspect, rot;
     bool ok = TakeF(f, "x", x) && TakeF(f, "y", y) && TakeF(f, "size", size) && TakeF(f, "aspect", aspect) && TakeF(f, "rot", rot);
     if (!ok) { fclose(f); return false; }
-    c.gsX = LimRange(x, -1.0f, 1.0f);
-    c.gsY = LimRange(y, -1.0f, 1.0f);
+    c.gsX = LimRange(x, -2.0f, 2.0f);
+    c.gsY = LimRange(y, -2.0f, 2.0f);
     c.gsScale = LimRange(size, 0.05f, 4.0f);
     c.gsAspect = LimRange(aspect, 0.25f, 4.0f);
     c.gsRot = LimRange(rot, -180.0f, 180.0f);
@@ -10848,8 +10848,8 @@ static bool ReadGsLook(const std::string& path, Clip& c) {
         && TakeF(f, "rot", rot) && TakeF(f, "sim", sim) && TakeF(f, "soft", soft) && TakeF(f, "spill", spill)
         && TakeF(f, "opacity", opacity);
     if (!ok) { fclose(f); return false; }
-    c.gsX = LimRange(x, -1.0f, 1.0f);
-    c.gsY = LimRange(y, -1.0f, 1.0f);
+    c.gsX = LimRange(x, -2.0f, 2.0f);
+    c.gsY = LimRange(y, -2.0f, 2.0f);
     c.gsScale = LimRange(size, 0.05f, 4.0f);
     c.gsAspect = LimRange(aspect, 0.25f, 4.0f);
     c.gsRot = LimRange(rot, -180.0f, 180.0f);
@@ -12049,8 +12049,8 @@ bool LoadProject(const std::string& path) {
                 clips.back().keySpill = Clamp01(ck);
             }
             if (n >= 6) {
-                clips.back().gsX = x < -1 ? -1 : (x > 1 ? 1 : x);
-                clips.back().gsY = y < -1 ? -1 : (y > 1 ? 1 : y);
+                clips.back().gsX = x < -2.0f ? -2.0f : (x > 2.0f ? 2.0f : x);
+                clips.back().gsY = y < -2.0f ? -2.0f : (y > 2.0f ? 2.0f : y);
                 clips.back().gsScale = sc < 0.05f ? 0.05f : (sc > 4.0f ? 4.0f : sc);
             }
             if (n >= 7) clips.back().muted = mute != 0;
