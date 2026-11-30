@@ -337,7 +337,7 @@ is dragged.
 - `PanelUnderPointer` is exactly: Transform, Green screen, Overlay, Bus grade,
   Subtitle, Subtitle style, Audio Effects, Clip color, Library clip.
   **Do not** add menu popups to that list.
-- The preview FRAME scissor is static. Do not let a floating panel change it.
+- The preview FRAME scissor is static. Do not let a floating panel change it. The exception is the large preview. A button under the monitor (four corner arrows, left of the playback row) opens it. A full-screen dim sits behind a window inset about 10% on each side. That window's picture rect replaces the scissor until it closes. It has the same playback buttons and, under them, a drag scrubber for the playhead (`previewScrub`, not `draggingPlayhead`, so the timeline drag does not fight it). Escape, a click on the dim, or the inward arrows close it. Do not use `ImGuiCond_Always` or `SetNextWindowFocus` on the other panels. The large preview is positioned every frame because it tracks the window size.
 - `PlacePanel` positions with `ImGuiCond_Appearing` only. Do not use
   `ImGuiCond_Always` and do not call `SetNextWindowFocus` every frame.
   The subtitle style window passes a left shift so it does not cover the

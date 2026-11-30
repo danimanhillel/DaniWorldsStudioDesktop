@@ -223,6 +223,12 @@ std::string fxActiveId;
 int activeTool = 0;
 std::string previewStatus = "Ready";
 bool draggingPlayhead = false;
+bool previewCinema = false;
+bool previewScrub = false;
+int cinemaArm = -1;
+ImVec4 cinemaRect(0, 0, 0, 0);
+ImVec2 cinemaScrub0(0, 0), cinemaScrub1(0, 0);
+float cinemaSpan = 8.0f;
 int draggingClip = -1;
 float dragOffsetX = 0.0f;
 ImVec2 previewMin(0, 0), previewMax(0, 0);
@@ -2364,7 +2370,7 @@ void QueueAudioBlock(double timelineTime, int sampleCount) {
 }
 
 void PumpAudio() {
-    if (!audioDev || !isPlaying || draggingPlayhead) return;
+    if (!audioDev || !isPlaying || draggingPlayhead || previewScrub) return;
     double queued = SDL_GetQueuedAudioSize(audioDev) / (48000.0 * 4.0);
     double t = currentTime + queued;
     int guard = 0;
@@ -3535,6 +3541,7 @@ static bool ClickOutsidePanels() {
     if (openedPanelThisFrame) return false;
     if (!ImGui::IsMouseClicked(0) && !ImGui::IsMouseClicked(1)) return false;
     ImVec2 m = ImGui::GetMousePos();
+    if (previewCinema && RectHit(cinemaRect, m)) return false;
     if (busGradeOpen && RectHit(busPanelRect, m)) return false;
     if (gsPanelOpen && RectHit(gsPanelRect, m)) return false;
     if (xformOpen && RectHit(xformRect, m)) return false;
@@ -3673,6 +3680,99 @@ static bool TransportButton(const char* id, int kind) {
     }
     ImGui::PopID();
     return pressed;
+}
+
+static void DrawCornerArrows(ImDrawList* dl, ImVec2 a, ImVec2 b, bool inward) {
+    if (!dl) return;
+    float cx = (a.x + b.x) * 0.5f;
+    float cy = (a.y + b.y) * 0.5f;
+    ImU32 col = IM_COL32(245, 245, 245, 255);
+    const float dir[4][2] = {{-1.0f, -1.0f}, {1.0f, -1.0f}, {-1.0f, 1.0f}, {1.0f, 1.0f}};
+    for (int i = 0; i < 4; i++) {
+        float ux = dir[i][0] * 0.7071f;
+        float uy = dir[i][1] * 0.7071f;
+        float x0 = cx + ux * (inward ? 9.0f : 2.6f);
+        float y0 = cy + uy * (inward ? 9.0f : 2.6f);
+        float x1 = cx + ux * (inward ? 2.8f : 9.2f);
+        float y1 = cy + uy * (inward ? 2.8f : 9.2f);
+        dl->AddLine(ImVec2(x0, y0), ImVec2(x1, y1), col, 1.7f);
+        float hx = -uy;
+        float hy = ux;
+        float bx = x1 - ux * 3.6f;
+        float by = y1 - uy * 3.6f;
+        dl->AddLine(ImVec2(x1, y1), ImVec2(bx + hx * 2.4f, by + hy * 2.4f), col, 1.7f);
+        dl->AddLine(ImVec2(x1, y1), ImVec2(bx - hx * 2.4f, by - hy * 2.4f), col, 1.7f);
+    }
+}
+
+static bool PreviewSizeButton(const char* id, bool inward) {
+    ImGui::PushID(id);
+    bool pressed = ImGui::Button("##z", ImVec2(40.0f, 36.0f));
+    DrawCornerArrows(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), inward);
+    ImGui::PopID();
+    return pressed;
+}
+
+static void DrawPlaybackButtons() {
+    if (TransportButton("tostart", 3)) {
+#ifdef HAVE_FFMPEG
+        SetPlaying(false);
+        ResetAudioSync();
+        if (player) player->lastPts = -1;
+#else
+        isPlaying = false;
+#endif
+        currentTime = 0;
+        shownLocal = -1000.0f;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("To start");
+    ImGui::SameLine();
+    if (TransportButton("play", 0)) {
+#ifdef HAVE_FFMPEG
+        SetPlaying(true);
+#else
+        isPlaying = true;
+#endif
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Play");
+    ImGui::SameLine();
+    if (TransportButton("pause", 1)) {
+#ifdef HAVE_FFMPEG
+        SetPlaying(false);
+#else
+        isPlaying = false;
+#endif
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pause");
+    ImGui::SameLine();
+    if (TransportButton("stop", 2)) {
+#ifdef HAVE_FFMPEG
+        SetPlaying(false);
+#else
+        isPlaying = false;
+#endif
+        currentTime = 0;
+        shownLocal = -1000.0f;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop");
+    ImGui::SameLine();
+    bool repeatLit = repeatOn;
+    if (repeatLit) {
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.32f, 0.10f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.40f, 0.14f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.62f, 0.22f, 0.06f, 1.0f));
+    }
+    if (TransportButton("repeat", 4)) repeatOn = !repeatOn;
+    if (repeatLit) ImGui::PopStyleColor(3);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(repeatOn ? "Repeat on" : "Repeat");
+    ImGui::SameLine();
+    {
+        int total = (int)currentTime;
+        int ms = (int)((currentTime - (float)total) * 100.0f);
+        if (ms > 99) ms = 99;
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%02d:%02d.%02d", total / 60, total % 60, ms);
+    }
 }
 
 static int WordsPerCue() {
@@ -3955,6 +4055,146 @@ static void FitAspectBox(ImVec2 p0, ImVec2 p1, float aspect, ImVec2& a, ImVec2& 
         a.x += off;
         b.x -= off;
     }
+}
+
+static void SeekShown(float t) {
+    if (t < 0) t = 0;
+    if (std::fabs(t - currentTime) <= 0.0001f) return;
+    currentTime = t;
+    shownLocal = -1000.0f;
+#ifdef HAVE_FFMPEG
+    ResetAudioSync();
+    if (player) player->lastPts = -1;
+#endif
+}
+
+static void DrawCinemaPreview() {
+    if (!previewCinema) {
+        previewScrub = false;
+        cinemaRect = ImVec4(0, 0, 0, 0);
+        return;
+    }
+    ImGuiIO& dio = ImGui::GetIO();
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape) && !dio.WantTextInput) {
+        previewCinema = false;
+        previewScrub = false;
+        cinemaRect = ImVec4(0, 0, 0, 0);
+        return;
+    }
+    ImGuiWindowFlags dimFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
+        | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing
+        | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(dio.DisplaySize);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0, 0, 0, 0.78f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::Begin("##previewdim", nullptr, dimFlags);
+    bool dimClick = false;
+    if (ImGui::GetFrameCount() != cinemaArm) {
+        ImVec2 dimAvail = ImGui::GetContentRegionAvail();
+        ImGui::InvisibleButton("dim", ImVec2(std::max(1.0f, dimAvail.x), std::max(1.0f, dimAvail.y)));
+        dimClick = ImGui::IsItemClicked(0);
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
+    if (dimClick) {
+        previewCinema = false;
+        previewScrub = false;
+        cinemaRect = ImVec4(0, 0, 0, 0);
+        return;
+    }
+    float side = dio.DisplaySize.x * 0.10f;
+    float top = std::max(28.0f, dio.DisplaySize.y * 0.045f);
+    if (side < 24.0f) side = 24.0f;
+    ImVec2 pos(side, top);
+    ImVec2 sz(std::max(320.0f, dio.DisplaySize.x - side * 2.0f), std::max(240.0f, dio.DisplaySize.y - top * 2.0f));
+    ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(sz, ImGuiCond_Always);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.07f, 0.07f, 0.08f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16, 14));
+    ImGuiWindowFlags stageFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
+        | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBringToFrontOnFocus;
+    ImGui::Begin("##previewstage", nullptr, stageFlags);
+    ImVec2 w0 = ImGui::GetWindowPos();
+    ImVec2 ws = ImGui::GetWindowSize();
+    cinemaRect = ImVec4(w0.x, w0.y, w0.x + ws.x, w0.y + ws.y);
+    float scrubH = 34.0f;
+    float btnH = 40.0f;
+    float gap = 8.0f;
+    ImVec2 avail = ImGui::GetContentRegionAvail();
+    float picH = avail.y - scrubH - btnH - gap * 2.0f;
+    if (picH < 40.0f) picH = 40.0f;
+    ImGui::InvisibleButton("stage", ImVec2(std::max(10.0f, avail.x), picH));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 p0 = ImGui::GetItemRectMin();
+    ImVec2 p1 = ImGui::GetItemRectMax();
+    dl->AddRectFilled(p0, p1, IM_COL32(0, 0, 0, 255));
+    previewMin = p0;
+    previewMax = p1;
+    FitAspectBox(p0, p1, AspectValue(exAspect), previewFrameMin, previewFrameMax);
+    previewFrameValid = true;
+    dl->AddRect(previewFrameMin, previewFrameMax, IM_COL32(230, 230, 230, 255), 0.0f, 0, 2.0f);
+    if (previewStatus == "No video")
+        dl->AddText(ImVec2(p0.x + 12, p0.y + 12), IM_COL32(140, 140, 140, 255), "No video on timeline");
+    ImGui::Dummy(ImVec2(1.0f, gap));
+    float rowX = ImGui::GetCursorPosX();
+    float rowW = ImGui::GetContentRegionAvail().x;
+    if (PreviewSizeButton("cinemaoff", true)) {
+        previewCinema = false;
+        previewScrub = false;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Close large preview");
+    ImGui::SameLine();
+    {
+        float buttonsW = 40.0f * 5.0f + ImGui::GetStyle().ItemSpacing.x * 4.0f + 86.0f;
+        float left = (rowW - buttonsW) * 0.5f;
+        if (left < 46.0f) left = 46.0f;
+        ImGui::SetCursorPosX(rowX + left);
+    }
+    DrawPlaybackButtons();
+    ImGui::Dummy(ImVec2(1.0f, 4.0f));
+    float span = 8.0f;
+    for (const auto& c : clips) span = std::max(span, c.startTime + c.duration);
+    for (const auto& b : bus) span = std::max(span, b.start + b.duration);
+    for (const auto& s : subs) span = std::max(span, s.start + s.duration);
+    for (const auto& o : gOverlays) span = std::max(span, o.start + o.duration);
+    if (currentTime + 0.5f > span) span = currentTime + 0.5f;
+    ImGui::InvisibleButton("##cinescrub", ImVec2(std::max(10.0f, ImGui::GetContentRegionAvail().x), 28.0f));
+    ImVec2 s0 = ImGui::GetItemRectMin();
+    ImVec2 s1 = ImGui::GetItemRectMax();
+    cinemaScrub0 = s0;
+    cinemaScrub1 = s1;
+    cinemaSpan = span;
+    if (ImGui::IsItemActive() && ImGui::IsMouseDown(0)) {
+        float u = (ImGui::GetMousePos().x - s0.x) / std::max(1.0f, s1.x - s0.x);
+        if (u < 0) u = 0;
+        if (u > 1) u = 1;
+        previewScrub = true;
+        SeekShown(u * span);
+    } else if (!ImGui::IsMouseDown(0)) {
+        previewScrub = false;
+    }
+    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    float u = currentTime / span;
+    if (u < 0) u = 0;
+    if (u > 1) u = 1;
+    float px = s0.x + u * (s1.x - s0.x);
+    float midy = (s0.y + s1.y) * 0.5f;
+    dl->AddRectFilled(ImVec2(s0.x, midy - 3.0f), ImVec2(s1.x, midy + 3.0f), IM_COL32(42, 42, 48, 255), 3.0f);
+    dl->AddRectFilled(ImVec2(s0.x, midy - 3.0f), ImVec2(px, midy + 3.0f), IM_COL32(226, 226, 230, 255), 3.0f);
+    dl->AddCircleFilled(ImVec2(px, midy), 7.0f, IM_COL32(255, 255, 255, 255));
+    if (ImGui::IsItemHovered() || ImGui::IsItemActive()) {
+        int total = (int)currentTime;
+        int ms = (int)((currentTime - (float)total) * 100.0f);
+        if (ms > 99) ms = 99;
+        char tip[32];
+        snprintf(tip, sizeof(tip), "%02d:%02d.%02d", total / 60, total % 60, ms);
+        ImGui::SetTooltip("%s", tip);
+    }
+    ImGui::End();
+    ImGui::PopStyleVar();
+    ImGui::PopStyleColor();
 }
 
 static void DrawThumb(ImDrawList* dl, ImVec2 p0, ImVec2 p1, ImVec2 c0, ImVec2 c1, GLuint tex, int tw, int th) {
@@ -5062,7 +5302,7 @@ ExportSession gExport;
 void EnsurePlayerForClip(int clipIdx);
 
 void SyncPreview(int topClip, float dt) {
-    bool playing = isPlaying && !draggingPlayhead;
+    bool playing = isPlaying && !draggingPlayhead && !previewScrub;
     if (topClip < 0 || !player) {
         if (playing) currentTime += dt;
         PumpAudio();
@@ -7602,7 +7842,7 @@ static int NextVisibleClip(int currentTop, float from, float horizon, float& cha
 
 void PrefetchUpcoming(int top) {
 #ifdef HAVE_FFMPEG
-    if (!isPlaying || draggingPlayhead) return;
+    if (!isPlaying || draggingPlayhead || previewScrub) return;
     for (int i = 0; i < (int)clips.size(); i++) {
         int am = clips[i].mediaId;
         if (am < 0 || am >= (int)media.size()) continue;
@@ -8697,7 +8937,7 @@ float TimelineEnd() {
 }
 
 void StopIfFinished() {
-    if (!isPlaying || draggingPlayhead) return;
+    if (!isPlaying || draggingPlayhead || previewScrub) return;
     float end = TimelineEnd();
     if (clips.empty() || currentTime < end - 0.02f) return;
     if (repeatOn) {
@@ -10291,73 +10531,22 @@ int main(int argc, char* argv[]) {
         }
         ImGui::EndChild();
 
+        float rowX = ImGui::GetCursorPosX();
+        float rowW = ImGui::GetContentRegionAvail().x;
+        if (PreviewSizeButton("cinema", previewCinema)) {
+            previewCinema = !previewCinema;
+            if (previewCinema) cinemaArm = ImGui::GetFrameCount();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(previewCinema ? "Close large preview" : "Large preview");
+        ImGui::SameLine();
         {
             float buttonsW = 40.0f * 5.0f + ImGui::GetStyle().ItemSpacing.x * 4.0f;
             float comboW = 92.0f;
-            float avail = ImGui::GetContentRegionAvail().x;
-            float origin = ImGui::GetCursorPosX();
-            float left = std::max(0.0f, (avail - comboW - 12.0f - buttonsW) * 0.5f);
-            ImGui::SetCursorPosX(origin + left);
+            float left = (rowW - comboW - 12.0f - buttonsW) * 0.5f;
+            if (left < 46.0f) left = 46.0f;
+            ImGui::SetCursorPosX(rowX + left);
         }
-        if (TransportButton("tostart", 3)) {
-#ifdef HAVE_FFMPEG
-            SetPlaying(false);
-            ResetAudioSync();
-            if (player) player->lastPts = -1;
-#else
-            isPlaying = false;
-#endif
-            currentTime = 0;
-            shownLocal = -1000.0f;
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("To start");
-        ImGui::SameLine();
-        if (TransportButton("play", 0)) {
-#ifdef HAVE_FFMPEG
-            SetPlaying(true);
-#else
-            isPlaying = true;
-#endif
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Play");
-        ImGui::SameLine();
-        if (TransportButton("pause", 1)) {
-#ifdef HAVE_FFMPEG
-            SetPlaying(false);
-#else
-            isPlaying = false;
-#endif
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pause");
-        ImGui::SameLine();
-        if (TransportButton("stop", 2)) {
-#ifdef HAVE_FFMPEG
-            SetPlaying(false);
-#else
-            isPlaying = false;
-#endif
-            currentTime = 0;
-            shownLocal = -1000.0f;
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Stop");
-        ImGui::SameLine();
-        bool repeatLit = repeatOn;
-        if (repeatLit) {
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.78f, 0.32f, 0.10f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.88f, 0.40f, 0.14f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.62f, 0.22f, 0.06f, 1.0f));
-        }
-        if (TransportButton("repeat", 4)) repeatOn = !repeatOn;
-        if (repeatLit) ImGui::PopStyleColor(3);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip(repeatOn ? "Repeat on" : "Repeat");
-        ImGui::SameLine();
-        {
-            int total = (int)currentTime;
-            int ms = (int)((currentTime - (float)total) * 100.0f);
-            if (ms > 99) ms = 99;
-            ImGui::AlignTextToFramePadding();
-            ImGui::Text("%02d:%02d.%02d", total / 60, total % 60, ms);
-        }
+        DrawPlaybackButtons();
         ImGui::SameLine();
         {
             float zoomW = 130.0f;
@@ -11408,7 +11597,7 @@ int main(int argc, char* argv[]) {
         float tlBottom = tlMin.y + ImGui::GetWindowSize().y;
         ImGui::GetWindowDrawList()->AddLine(ImVec2(phX, tlMin.y), ImVec2(phX, tlBottom), IM_COL32(255, 50, 50, 255), 2.0f);
 
-        if (draggingPlayhead) {
+        if (draggingPlayhead && !previewScrub) {
             if (ImGui::IsMouseDown(0)) {
                 float newTime = (ImGui::GetMousePos().x - trackPositions[0].x) / pixelsPerSecond;
                 if (newTime < 0) newTime = 0;
@@ -11825,6 +12014,12 @@ int main(int argc, char* argv[]) {
                 guard++;
             } while (gExport.active && guard < limit && (audioOut ? SDL_GetTicks() - slice < 80 : (!gpu || SDL_GetTicks() - slice < 80)));
         } else if (!asrOn) {
+            if (previewScrub && ImGui::IsMouseDown(0) && cinemaScrub1.x > cinemaScrub0.x + 1.0f) {
+                float u = (io.MousePos.x - cinemaScrub0.x) / (cinemaScrub1.x - cinemaScrub0.x);
+                if (u < 0) u = 0;
+                if (u > 1) u = 1;
+                SeekShown(u * cinemaSpan);
+            }
             RoutePreviewClip(currentTime, topClip, previewPlate, driveClip);
             if (driveClip >= 0 && playingClip != driveClip) EnsurePlayerForClip(driveClip);
             SyncPreview(driveClip >= 0 ? driveClip : topClip, io.DeltaTime);
@@ -11845,7 +12040,7 @@ int main(int argc, char* argv[]) {
         }
         if (asrOn) AsrPump();
 #else
-        if (isPlaying && !draggingPlayhead) currentTime += io.DeltaTime;
+        if (isPlaying && !draggingPlayhead && !previewScrub) currentTime += io.DeltaTime;
         StopIfFinished();
 #endif
 
@@ -12185,6 +12380,7 @@ int main(int argc, char* argv[]) {
                 fontAtlas.assign(px, px + (size_t)fontAtlasW * fontAtlasH);
             }
         }
+        DrawCinemaPreview();
         ImGui::Render();
         glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
         glClearColor(0.05f, 0.05f, 0.05f, 1);

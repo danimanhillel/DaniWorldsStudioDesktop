@@ -107,3 +107,7 @@ ripple insert, or panels-above-timeline.
 - Preview keeps more seconds ahead (small clips 14s, large clips 9s / 11s
   source). An empty click unselects only when more than one object is
   selected. Dropping an effect does not open its side panel.
+- A button under the preview (four arrows) opens a large preview. The editor
+  dims, and the window is the screen minus about 10% on each side. The same
+  playback buttons sit under the picture, and under those a drag scrubber
+  moves the playhead. That is the only time the preview scissor moves.
