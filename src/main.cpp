@@ -390,6 +390,7 @@ ImVec4 animPanelRect(0, 0, 0, 0);
 ImVec4 titleHit(0, 0, 0, 0);
 float titleHitRot = 0.0f;
 ImVec2 titleHitPivot(0, 0);
+bool subCoversPointer = false;
 char titleBuf[2][256] = {};
 int titleBufChars[2] = {};
 bool titleArm[2] = {};
@@ -5030,20 +5031,64 @@ static void StampGlyph(uint8_t* canvas, int cw, int ch, const ImFontGlyph* g, fl
     }
 }
 
-static void DrawTextLine(uint8_t* canvas, int cw, int ch, ImFont* font, float size, float x, float y, const std::string& text,
-                         unsigned char cr, unsigned char cg, unsigned char cb,
-                         unsigned char br, unsigned char bgc, unsigned char bb, float edge, float opacity = 1.0f) {
-    if (!font) return;
+static void DrawFontGrow(uint8_t* canvas, int cw, int ch, ImFont* font, float size, float x, float y,
+                         const std::string& text, float grow,
+                         unsigned char cr, unsigned char cg, unsigned char cb, float opacity) {
+    if (!canvas || !font || text.empty() || opacity < 0.004f || size < 1.0f) return;
+    if (font->FontSize < 1.0f) return;
     float scale = size / font->FontSize;
     const char* p = text.c_str();
     while (*p) {
         unsigned cp = DecodeUtf8(p);
-        const ImFontGlyph* g = font->FindGlyph((ImWchar)cp);
-        if (!g) { x += size * 0.5f; continue; }
-        StampGlyph(canvas, cw, ch, g, x + g->X0 * scale, y + g->Y0 * scale, x + g->X1 * scale, y + g->Y1 * scale,
-                   cr, cg, cb, br, bgc, bb, edge, opacity);
-        x += g->AdvanceX * scale;
+        const ImFontGlyph* glyph = font->FindGlyph((ImWchar)cp);
+        if (!glyph) { x += size * 0.5f; continue; }
+        StampGlyph(canvas, cw, ch, glyph,
+                   x + glyph->X0 * scale - grow, y + glyph->Y0 * scale - grow,
+                   x + glyph->X1 * scale + grow, y + glyph->Y1 * scale + grow,
+                   cr, cg, cb, 0, 0, 0, 0.0f, opacity);
+        x += glyph->AdvanceX * scale;
     }
+}
+
+struct TitleShell {
+    float shadeGrow = 0.0f;
+    float shadeY = 0.0f;
+    float shadeGrow2 = 0.0f;
+    float shadeY2 = 0.0f;
+    float edgeOuter = 0.0f;
+    float edgeInner = 0.0f;
+};
+
+static TitleShell TitleShellOf(float size, float edgeAmt) {
+    TitleShell s;
+    s.shadeGrow = size * 0.042f;
+    s.shadeY = size * 0.020f;
+    s.shadeGrow2 = size * 0.014f;
+    s.shadeY2 = size * 0.008f;
+    if (edgeAmt > 0.001f) {
+        s.edgeOuter = size * edgeAmt * 1.40f;
+        s.edgeInner = size * edgeAmt * 0.62f;
+    }
+    return s;
+}
+
+static void DrawTextLine(uint8_t* canvas, int cw, int ch, ImFont* font, float size, float x, float y, const std::string& text,
+                         unsigned char cr, unsigned char cg, unsigned char cb,
+                         unsigned char br, unsigned char bgc, unsigned char bb, float edge, float opacity = 1.0f) {
+    if (!font || text.empty() || opacity < 0.004f) return;
+    float shade = 0.46f;
+    TitleShell sh = TitleShellOf(size, 0.0f);
+    if (edge > 0.2f) {
+        sh.edgeOuter = edge * 1.15f;
+        sh.edgeInner = edge * 0.55f;
+    }
+    DrawFontGrow(canvas, cw, ch, font, size, x, y + sh.shadeY, text, sh.shadeGrow, 0, 0, 0, shade * 0.22f * opacity);
+    DrawFontGrow(canvas, cw, ch, font, size, x + size * 0.004f, y + sh.shadeY2, text, sh.shadeGrow2, 0, 0, 0, shade * 0.40f * opacity);
+    if (sh.edgeOuter > 0.2f) {
+        DrawFontGrow(canvas, cw, ch, font, size, x, y, text, sh.edgeOuter, br, bgc, bb, 0.40f * opacity);
+        DrawFontGrow(canvas, cw, ch, font, size, x, y, text, sh.edgeInner, br, bgc, bb, 0.95f * opacity);
+    }
+    DrawFontGrow(canvas, cw, ch, font, size, x, y, text, 0.0f, cr, cg, cb, opacity);
 }
 
 static void ActiveSubs(float t, std::vector<int>& ids) {
@@ -5260,6 +5305,37 @@ static TitlePlace TitlePlaceOf(int kind, float frameH) {
     return p;
 }
 
+static void SoftPlate(uint8_t* canvas, int cw, int ch, float x0, float y0, float x1, float y1, float feather,
+                      unsigned char cr, unsigned char cg, unsigned char cb, float alpha) {
+    if (!canvas || alpha < 0.004f) return;
+    if (x1 < x0) { float s = x0; x0 = x1; x1 = s; }
+    if (y1 < y0) { float s = y0; y0 = y1; y1 = s; }
+    if (feather < 1.0f) feather = 1.0f;
+    int ix0 = (int)std::floor(x0 - feather);
+    int iy0 = (int)std::floor(y0 - feather);
+    int ix1 = (int)std::ceil(x1 + feather);
+    int iy1 = (int)std::ceil(y1 + feather);
+    for (int y = iy0; y < iy1; y++) {
+        if (y < 0 || y >= ch) continue;
+        for (int x = ix0; x < ix1; x++) {
+            if (x < 0 || x >= cw) continue;
+            float px = (float)x + 0.5f;
+            float py = (float)y + 0.5f;
+            float dx = 0.0f;
+            float dy = 0.0f;
+            if (px < x0) dx = x0 - px;
+            else if (px > x1) dx = px - x1;
+            if (py < y0) dy = y0 - py;
+            else if (py > y1) dy = py - y1;
+            float dist = std::sqrt(dx * dx + dy * dy);
+            if (dist >= feather) continue;
+            float k = 1.0f - dist / feather;
+            k = k * k * (3.0f - 2.0f * k);
+            BlendPixel(canvas + ((size_t)y * (size_t)cw + (size_t)x) * 4, cr, cg, cb, alpha * k);
+        }
+    }
+}
+
 static void BurnSubtitles(uint8_t* canvas, int cw, int ch, float t) {
     std::vector<int> ids;
     ActiveSubs(t, ids);
@@ -5286,21 +5362,14 @@ static void BurnSubtitles(uint8_t* canvas, int cw, int ch, float t) {
         if (subStyle.background) {
             float widest = 0;
             for (const auto& ln : lines) widest = std::max(widest, TextWidth(font, size, ln));
-            int x0 = (int)((cw - widest) * 0.5f - size * 0.35f);
-            int y0 = (int)(y - size * 0.15f);
-            int x1 = (int)((cw + widest) * 0.5f + size * 0.35f);
-            int y1 = (int)(y + blockH + size * 0.2f);
+            float x0 = (cw - widest) * 0.5f - size * 0.35f;
+            float y0 = y - size * 0.15f;
+            float x1 = (cw + widest) * 0.5f + size * 0.35f;
+            float y1 = y + blockH + size * 0.2f;
             unsigned char bgr = (unsigned char)(Clamp01(subStyle.bg[0]) * 255);
             unsigned char bgg = (unsigned char)(Clamp01(subStyle.bg[1]) * 255);
             unsigned char bgb = (unsigned char)(Clamp01(subStyle.bg[2]) * 255);
-            float ba = Clamp01(subStyle.bgAlpha);
-            for (int yy = y0; yy < y1; yy++) for (int xx = x0; xx < x1; xx++) {
-                if (xx < 0 || yy < 0 || xx >= cw || yy >= ch) continue;
-                uint8_t* d = canvas + ((size_t)yy * cw + xx) * 4;
-                d[0] = (uint8_t)std::lround(bgr * ba + d[0] * (1.0f - ba));
-                d[1] = (uint8_t)std::lround(bgg * ba + d[1] * (1.0f - ba));
-                d[2] = (uint8_t)std::lround(bgb * ba + d[2] * (1.0f - ba));
-            }
+            SoftPlate(canvas, cw, ch, x0, y0, x1, y1, size * 0.16f, bgr, bgg, bgb, Clamp01(subStyle.bgAlpha));
         }
         for (const auto& raw : lines) {
             std::string ln = HasHebrew(raw) ? ReverseUtf8(raw) : raw;
@@ -5523,28 +5592,6 @@ static void TitleBlit(uint8_t* canvas, int cw, int ch, int face, float size, flo
         else StampGlyph(canvas, cw, ch, glyph, x0, y0, x1, y1, cr, cg, cb, 0, 0, 0, 0.0f, opacity);
         x += glyph->AdvanceX * scale;
     }
-}
-
-struct TitleShell {
-    float shadeGrow = 0.0f;
-    float shadeY = 0.0f;
-    float shadeGrow2 = 0.0f;
-    float shadeY2 = 0.0f;
-    float edgeOuter = 0.0f;
-    float edgeInner = 0.0f;
-};
-
-static TitleShell TitleShellOf(float size, float edgeAmt) {
-    TitleShell s;
-    s.shadeGrow = size * 0.042f;
-    s.shadeY = size * 0.020f;
-    s.shadeGrow2 = size * 0.014f;
-    s.shadeY2 = size * 0.008f;
-    if (edgeAmt > 0.001f) {
-        s.edgeOuter = size * edgeAmt * 1.40f;
-        s.edgeInner = size * edgeAmt * 0.62f;
-    }
-    return s;
 }
 
 static unsigned char UnitByte(float v) {
@@ -6108,8 +6155,8 @@ void ExportSession::Step() {
     }
     OverlayStamp(canvas.data(), w, h, (float)t);
     if (const BusSegment* bs = BusAt((float)t)) GradeCanvas(canvas.data(), w, h, *bs, frameIndex);
-    if (burnSubs && !rifeOn) BurnSubtitles(canvas.data(), w, h, (float)t);
     BurnTitles(canvas.data(), w, h, (float)t);
+    if (burnSubs && !rifeOn) BurnSubtitles(canvas.data(), w, h, (float)t);
     if (!vframe || av_frame_make_writable(vframe) < 0) { Fail("Video frame failed"); return; }
     uint8_t* srcData[1] = { canvas.data() };
     int srcLines[1] = { w * 4 };
@@ -6344,8 +6391,8 @@ void ExportSession::StepRife() {
         src = rifeMid.data();
     }
     if (src && canvas.size() == prevRGBA.size()) memcpy(canvas.data(), src, canvas.size());
-    if (burnSubs) BurnSubtitles(canvas.data(), w, h, (float)t);
     BurnTitles(canvas.data(), w, h, (float)t);
+    if (burnSubs) BurnSubtitles(canvas.data(), w, h, (float)t);
     if (!vframe || av_frame_make_writable(vframe) < 0) { Fail("Video frame failed"); return; }
     uint8_t* data[1] = { canvas.data() };
     int lines[1] = { w * 4 };
@@ -8032,14 +8079,15 @@ static void DrawGlyphQuad(const ImFontGlyph* g, float x0, float y0, float x1, fl
     glTexCoord2f(u0, v1); glVertex2f(x0, y1);
 }
 
-static void DrawLineGL(ImFont* font, float size, float x, float y, const std::string& text) {
+static void DrawLineGL(ImFont* font, float size, float x, float y, const std::string& text, float grow = 0.0f) {
+    if (!font || font->FontSize < 1.0f) return;
     float scale = size / font->FontSize;
     const char* p = text.c_str();
     while (*p) {
         unsigned cp = DecodeUtf8(p);
         const ImFontGlyph* g = font->FindGlyph((ImWchar)cp);
         if (!g) { x += size * 0.5f; continue; }
-        DrawGlyphQuad(g, x + g->X0 * scale, y + g->Y0 * scale, x + g->X1 * scale, y + g->Y1 * scale);
+        DrawGlyphQuad(g, x + g->X0 * scale - grow, y + g->Y0 * scale - grow, x + g->X1 * scale + grow, y + g->Y1 * scale + grow);
         x += g->AdvanceX * scale;
     }
 }
@@ -8239,6 +8287,7 @@ static void TitleMarksGL(float x0, float y0, float x1, float y1, float weight, i
 }
 
 void DrawPreviewSubs(ImVec2 pic0, ImVec2 pic1) {
+    subCoversPointer = false;
     std::vector<int> ids;
     ActiveSubs(currentTime, ids);
     if (ids.empty()) return;
@@ -8283,34 +8332,62 @@ void DrawPreviewSubs(ImVec2 pic0, ImVec2 pic1) {
         for (const auto& ln : lines) widest = std::max(widest, TextWidth(font, size, ln));
         if (subStyle.background) {
             glDisable(GL_TEXTURE_2D);
-            glColor4f(subStyle.bg[0], subStyle.bg[1], subStyle.bg[2], Clamp01(subStyle.bgAlpha));
             float x0 = (pic0.x + pic1.x - widest) * 0.5f - size * 0.35f;
             float x1 = (pic0.x + pic1.x + widest) * 0.5f + size * 0.35f;
             float y0 = y - size * 0.12f;
             float y1 = y + blockH + size * 0.15f;
+            float feather = size * 0.16f;
+            float L = x0 - feather, R = x1 + feather, T = y0 - feather, B = y1 + feather;
+            float pr = subStyle.bg[0], pg = subStyle.bg[1], pb = subStyle.bg[2], pa = Clamp01(subStyle.bgAlpha);
             glBegin(GL_QUADS);
+            glColor4f(pr, pg, pb, pa);
             glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+            glColor4f(pr, pg, pb, 0); glVertex2f(x0, T); glColor4f(pr, pg, pb, 0); glVertex2f(x1, T);
+            glColor4f(pr, pg, pb, pa); glVertex2f(x1, y0); glColor4f(pr, pg, pb, pa); glVertex2f(x0, y0);
+            glColor4f(pr, pg, pb, pa); glVertex2f(x0, y1); glColor4f(pr, pg, pb, pa); glVertex2f(x1, y1);
+            glColor4f(pr, pg, pb, 0); glVertex2f(x1, B); glColor4f(pr, pg, pb, 0); glVertex2f(x0, B);
+            glColor4f(pr, pg, pb, 0); glVertex2f(L, y0); glColor4f(pr, pg, pb, 0); glVertex2f(L, y1);
+            glColor4f(pr, pg, pb, pa); glVertex2f(x0, y1); glColor4f(pr, pg, pb, pa); glVertex2f(x0, y0);
+            glColor4f(pr, pg, pb, pa); glVertex2f(x1, y0); glColor4f(pr, pg, pb, pa); glVertex2f(x1, y1);
+            glColor4f(pr, pg, pb, 0); glVertex2f(R, y1); glColor4f(pr, pg, pb, 0); glVertex2f(R, y0);
+            glColor4f(pr, pg, pb, 0); glVertex2f(L, T); glColor4f(pr, pg, pb, 0); glVertex2f(x0, T);
+            glColor4f(pr, pg, pb, pa); glVertex2f(x0, y0); glColor4f(pr, pg, pb, 0); glVertex2f(L, y0);
+            glColor4f(pr, pg, pb, 0); glVertex2f(x1, T); glColor4f(pr, pg, pb, 0); glVertex2f(R, T);
+            glColor4f(pr, pg, pb, 0); glVertex2f(R, y0); glColor4f(pr, pg, pb, pa); glVertex2f(x1, y0);
+            glColor4f(pr, pg, pb, 0); glVertex2f(L, y1); glColor4f(pr, pg, pb, pa); glVertex2f(x0, y1);
+            glColor4f(pr, pg, pb, pa); glVertex2f(x0, B); glColor4f(pr, pg, pb, 0); glVertex2f(L, B);
+            glColor4f(pr, pg, pb, pa); glVertex2f(x1, y1); glColor4f(pr, pg, pb, 0); glVertex2f(R, y1);
+            glColor4f(pr, pg, pb, 0); glVertex2f(R, B); glColor4f(pr, pg, pb, pa); glVertex2f(x1, B);
             glEnd();
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
         }
+        if (RectHit(ImVec4((pic0.x + pic1.x - widest) * 0.5f - 8.0f, y - 6.0f,
+                           (pic0.x + pic1.x + widest) * 0.5f + 8.0f, y + blockH + 6.0f), ImGui::GetMousePos()))
+            subCoversPointer = true;
         float yy = y;
+        TitleShell sh = TitleShellOf(size, 0.0f);
+        if (edge > 0.2f) {
+            sh.edgeOuter = edge * 1.15f;
+            sh.edgeInner = edge * 0.55f;
+        }
+        float shade = 0.46f;
         for (const auto& raw : lines) {
             std::string ln = HasHebrew(raw) ? ReverseUtf8(raw) : raw;
             float x = (pic0.x + pic1.x - TextWidth(font, size, ln)) * 0.5f;
-            if (edge > 0.2f) {
-                glColor4f(subStyle.edge[0], subStyle.edge[1], subStyle.edge[2], 1);
+            auto ink = [&](float grow, float ox, float oy, float r, float gv, float b, float a) {
+                glColor4f(r, gv, b, a);
                 glBegin(GL_QUADS);
-                for (int k = 0; k < 16; k++) {
-                    float ang = (float)k * 6.2831853f / 16.0f;
-                    DrawLineGL(font, size, x + std::cos(ang) * edge, yy + std::sin(ang) * edge, ln);
-                }
+                DrawLineGL(font, size, x + ox, yy + oy, ln, grow);
                 glEnd();
+            };
+            ink(sh.shadeGrow, 0.0f, sh.shadeY, 0, 0, 0, shade * 0.22f);
+            ink(sh.shadeGrow2, size * 0.004f, sh.shadeY2, 0, 0, 0, shade * 0.42f);
+            if (sh.edgeOuter > 0.2f) {
+                ink(sh.edgeOuter, 0.0f, 0.0f, subStyle.edge[0], subStyle.edge[1], subStyle.edge[2], 0.40f);
+                ink(sh.edgeInner, 0.0f, 0.0f, subStyle.edge[0], subStyle.edge[1], subStyle.edge[2], 0.95f);
             }
-            glColor4f(subStyle.text[0], subStyle.text[1], subStyle.text[2], 1);
-            glBegin(GL_QUADS);
-            DrawLineGL(font, size, x, yy, ln);
-            glEnd();
+            ink(0.0f, 0.0f, 0.0f, subStyle.text[0], subStyle.text[1], subStyle.text[2], 1.0f);
             yy += lineH;
         }
         yBottom = y - size * 0.35f;
@@ -8488,6 +8565,7 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
 }
 
 static bool TitleWordsHit(const ImVec2& m) {
+    if (subCoversPointer) return false;
     if (titleHit.z <= titleHit.x || titleHit.w <= titleHit.y) return false;
     float rad = titleHitRot * 0.01745329252f;
     if (std::fabs(rad) <= 0.0008f) return RectHit(titleHit, m);
@@ -14870,8 +14948,8 @@ int main(int argc, char* argv[]) {
                           ox, oy, sc, asp, rot, true, cover);
             }
         }
-        DrawPreviewSubs(view0, view1);
         DrawPreviewTitles(view0, view1);
+        DrawPreviewSubs(view0, view1);
         if (previewFrameValid) {
             if (pglUseProgram) pglUseProgram(0);
             glDisable(GL_TEXTURE_2D);
