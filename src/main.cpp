@@ -2896,13 +2896,13 @@ struct Motion {
     float aspect = 1.0f;
 };
 
-static const int kAnimCount = 15;
+static const int kAnimCount = 16;
 
 static const char* AnimName(int kind) {
     static const char* names[] = {
         "Drop", "Slide", "Bounce", "Fade Move", "Spin Zoom",
         "Pop", "Swing", "Whip", "Rise", "Shrink",
-        "Flip", "Spiral", "Drift", "Punch", "Float"
+        "Flip", "Spiral", "Drift", "Punch", "Float", "Flicker"
     };
     if (kind >= 0 && kind < kAnimCount) return names[kind];
     return "Motion";
@@ -2927,6 +2927,7 @@ static void AnimDefaults(int kind, int& dir, float& speed, int& fadeOut, float& 
     else if (kind == 11) { spin = 360.0f; }
     else if (kind == 12) { speed = 0.7f; }
     else if (kind == 13) { fadeOut = 0; }
+    else if (kind == 15) { speed = 3.0f; fadeOut = 0; }
 }
 
 static void MigrateAnimSliders(int kind, float& zoom, float& spin) {
@@ -3062,6 +3063,27 @@ static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, 
         m.alpha = inU * alpha;
         m.oy = dy * hold * 0.35f + std::sin(local * 2.4f) * 0.035f * inU;
         m.scale = 0.98f + 0.02f * inU;
+    } else if (kind == 15) {
+        float hz = speed;
+        if (hz < 0.5f) hz = 0.5f;
+        if (hz > 8.0f) hz = 8.0f;
+        float phase = local * hz;
+        phase -= std::floor(phase);
+        float blink = phase < 0.5f ? 1.0f : 0.0f;
+        float env = 1.0f;
+        if (fadeOut) {
+            float span = dur < 0.05f ? 0.05f : dur;
+            float outDur = span * 0.18f;
+            if (outDur < 0.12f) outDur = 0.12f;
+            if (outDur > span * 0.45f) outDur = span * 0.45f;
+            if (local > span - outDur) {
+                float o = (local - (span - outDur)) / outDur;
+                if (o < 0.0f) o = 0.0f;
+                if (o > 1.0f) o = 1.0f;
+                env = 1.0f - o;
+            }
+        }
+        m.alpha = blink * env;
     }
     if (kind != 2 && kind != 4 && kind != 5 && kind != 11) {
         float land = zoom;
@@ -7493,17 +7515,24 @@ static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, fl
         return;
     }
     ImGui::TextUnformatted(AnimName(kind));
-    ImGui::TextUnformatted("From");
-    ImGui::RadioButton("Left", &dir, 0);
-    ImGui::SameLine();
-    ImGui::RadioButton("Right", &dir, 1);
-    ImGui::SameLine();
-    ImGui::RadioButton("Top", &dir, 2);
-    ImGui::SameLine();
-    ImGui::RadioButton("Bottom", &dir, 3);
-    ImGui::SliderFloat("Speed", &speed, 0.35f, 2.5f, "%.2f");
-    if (speed < 0.35f) speed = 0.35f;
-    if (speed > 2.5f) speed = 2.5f;
+    if (kind != 15) {
+        ImGui::TextUnformatted("From");
+        ImGui::RadioButton("Left", &dir, 0);
+        ImGui::SameLine();
+        ImGui::RadioButton("Right", &dir, 1);
+        ImGui::SameLine();
+        ImGui::RadioButton("Top", &dir, 2);
+        ImGui::SameLine();
+        ImGui::RadioButton("Bottom", &dir, 3);
+        ImGui::SliderFloat("Speed", &speed, 0.35f, 2.5f, "%.2f");
+        if (speed < 0.35f) speed = 0.35f;
+        if (speed > 2.5f) speed = 2.5f;
+    } else {
+        ImGui::SliderFloat("Frequency", &speed, 0.5f, 8.0f, "%.1f /s");
+        if (speed < 0.5f) speed = 0.5f;
+        if (speed > 8.0f) speed = 8.0f;
+        ImGui::TextDisabled("Flashes per second.");
+    }
     bool out = fadeOut != 0;
     if (ImGui::Checkbox("Fade out", &out)) fadeOut = out ? 1 : 0;
     ImGui::SliderFloat("Zoom", &zoom, 0.2f, 2.5f, "%.2f");
@@ -11821,8 +11850,13 @@ bool LoadProject(const std::string& path) {
                     if (dir < 0) dir = 0;
                     if (dir > 3) dir = 3;
                     cl.animDir = dir;
-                    if (speed < 0.25f) speed = 0.25f;
-                    if (speed > 3.0f) speed = 3.0f;
+                    if (kind == 15) {
+                        if (speed < 0.5f) speed = 0.5f;
+                        if (speed > 8.0f) speed = 8.0f;
+                    } else {
+                        if (speed < 0.25f) speed = 0.25f;
+                        if (speed > 3.0f) speed = 3.0f;
+                    }
                     cl.animSpeed = speed;
                     cl.animOut = out ? 1 : 0;
                     if (zoom < 0.2f) zoom = 0.2f;
@@ -11955,8 +11989,13 @@ bool LoadProject(const std::string& path) {
                                     if (ad < 0) ad = 0;
                                     if (ad > 3) ad = 3;
                                     card.animDir = ad;
-                                    if (aspd < 0.25f) aspd = 0.25f;
-                                    if (aspd > 3.0f) aspd = 3.0f;
+                                    if (ak == 15) {
+                                        if (aspd < 0.5f) aspd = 0.5f;
+                                        if (aspd > 8.0f) aspd = 8.0f;
+                                    } else {
+                                        if (aspd < 0.25f) aspd = 0.25f;
+                                        if (aspd > 3.0f) aspd = 3.0f;
+                                    }
                                     card.animSpeed = aspd;
                                     card.animOut = ao ? 1 : 0;
                                     if (az < 0.2f) az = 0.2f;
