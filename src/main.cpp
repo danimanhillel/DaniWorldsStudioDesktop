@@ -6100,6 +6100,39 @@ static void EnsureTransPlates() {
 #endif
 }
 
+static void DrawAnimCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
+    if (!dl) return;
+    float w = p1.x - p0.x;
+    float h = p1.y - p0.y;
+    if (w < 4.0f || h < 4.0f) return;
+    dl->AddRectFilled(p0, p1, IM_COL32(12, 12, 16, 255), 2.0f);
+    dl->AddRect(p0, p1, IM_COL32(70, 74, 86, 255), 2.0f);
+    float t = std::fmod((float)ImGui::GetTime(), 2.6f) / 2.6f;
+    if (t < 0.0f) t += 1.0f;
+    float bw = w * 0.36f;
+    float bh = h * 0.46f;
+    float cx = (p0.x + p1.x) * 0.5f;
+    float cy = (p0.y + p1.y) * 0.5f;
+    if (kind == 0) {
+        float u = t < 0.62f ? t / 0.62f : 1.0f;
+        float e = 1.0f - (1.0f - u) * (1.0f - u);
+        cy = (p0.y - bh) + ((p0.y + p1.y) * 0.5f - (p0.y - bh)) * e;
+    } else if (kind == 1) {
+        float ping = t < 0.5f ? t * 2.0f : 2.0f - t * 2.0f;
+        cx = (p0.x - bw * 0.35f) + ((p1.x + bw * 0.35f) - (p0.x - bw * 0.35f)) * ping;
+    } else {
+        float s = 0.55f + 0.55f * (0.5f - 0.5f * std::cos(t * 6.2831853f * 2.0f));
+        bw *= s;
+        bh *= s;
+    }
+    dl->PushClipRect(p0, p1, true);
+    ImVec2 a(cx - bw * 0.5f, cy - bh * 0.5f);
+    ImVec2 b(cx + bw * 0.5f, cy + bh * 0.5f);
+    dl->AddRectFilled(a, b, IM_COL32(214, 176, 96, 255), 2.0f);
+    dl->AddRect(a, b, IM_COL32(255, 236, 196, 255), 2.0f, 0, 1.6f);
+    dl->PopClipRect();
+}
+
 static void DrawTransitionCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, const char* id) {
     if (!dl || !id) return;
     float span = 3.0f;
@@ -10256,7 +10289,7 @@ int main(int argc, char* argv[]) {
         if (topH < 220.0f) topH = 220.0f;
 
         ImGui::BeginChild("Media", ImVec2(io.DisplaySize.x * 0.26f, topH), true, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        if (ImGui::BeginTabBar("LibraryTabs")) {
+        if (ImGui::BeginTabBar("LibraryTabs", ImGuiTabBarFlags_FittingPolicyResizeDown)) {
         if (ImGui::BeginTabItem("Media")) {
         ImGui::BeginChild("libmedia", ImVec2(0, 0), false);
         ImVec2 mediaClip0 = ImGui::GetWindowPos();
@@ -10437,6 +10470,28 @@ int main(int argc, char* argv[]) {
                     ImGui::TextUnformatted(fx->label());
                     ImGui::EndDragDropSource();
                 }
+                ImGui::PopID();
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Animation")) {
+            ImGui::TextDisabled("Picture moves");
+            ImGui::BeginChild("libanim", ImVec2(0, 0), false);
+            static const char* animName[] = {"Drop", "Slide", "Bounce"};
+            float gap = 6.0f;
+            float cellW = std::max(70.0f, (ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f);
+            float thumbH = cellW * 9.0f / 16.0f;
+            for (int i = 0; i < 3; i++) {
+                if (i % 3 != 0) ImGui::SameLine(0, gap);
+                ImGui::PushID(9000 + i);
+                ImGui::BeginGroup();
+                ImGui::InvisibleButton("##anim", ImVec2(cellW, thumbH));
+                DrawAnimCard(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), i);
+                ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cellW);
+                ImGui::TextUnformatted(animName[i]);
+                ImGui::PopTextWrapPos();
+                ImGui::EndGroup();
                 ImGui::PopID();
             }
             ImGui::EndChild();

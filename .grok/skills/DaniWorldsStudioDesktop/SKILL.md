@@ -195,8 +195,9 @@ In order, they asked for and accepted:
     writes optional line `N a b c d` for kinds 26, 27, and 28. Old projects
     omit it. The library grid shows Defocus, then Sharpen, then 26 and 27, then 19–25, then Zoom
     In / Zoom Out, then the older effects. The Media / Effects /
-    Solids / Transitions tab bar does not scroll. Each tab's cards sit in
-    their own child (`libmedia`, `libfx`, `libsolids`, `libtrans`). The timeline ruler stays pinned.
+    Solids / Transitions / Animation tab bar does not scroll
+    (`FittingPolicyResizeDown`). Each tab's cards sit in
+    their own child (`libmedia`, `libfx`, `libsolids`, `libtrans`, `libanim`). The Animation tab is the catalog only: Drop, Slide, and Bounce play on the card. They do not apply to a clip yet. The timeline ruler stays pinned.
     Vertical scroll is only `tlbody` (the channels). Horizontal scroll is
     that same body; the ruler copies it with `SetNextWindowScroll`. Do not
     put the ruler back inside the vertical scroller. Time 0 is the same
