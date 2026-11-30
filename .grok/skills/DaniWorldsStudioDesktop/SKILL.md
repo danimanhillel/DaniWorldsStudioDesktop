@@ -198,7 +198,7 @@ In order, they asked for and accepted:
     In / Zoom Out, then the older effects. The Media / Effects /
     Solids / Transitions / Animation / Titles tab bar does not scroll
     (`FittingPolicyResizeDown`). Each tab's cards sit in
-    their own child (`libmedia`, `libfx`, `libsolids`, `libtrans`, `libanim`, `libtitles`). The Animation tab is the catalog only: Drop, Slide, and Bounce play on the card. They do not apply to a clip yet. The Titles tab is separate from subtitles. Drag a card onto the TEXT lane (`TITLE` payload, kind 0–7). Kinds, in order, are Center, Upper, Lower, Credits, Side, Corner, Bar, Closing. Do not rename or reorder them. A title is not a subtitle and not an overlay. The lane is above SUBS. Drag the bar to move it in time, drag an edge to trim. Click opens the Title panel (two lines). Drag the words in the preview to place them (`x` and `y`, 0–1). Delete removes the selected title. Projects store `T kind start dur x y text<tab>sub`. Old projects have no `T` lines. Undo stores the titles with the rest of the edit. Preview and export both draw them. Export draws titles even when burned subtitles are off. The timeline ruler stays pinned.
+    their own child (`libmedia`, `libfx`, `libsolids`, `libtrans`, `libanim`, `libtitles`). The Animation tab is the catalog only: Drop, Slide, and Bounce play on the card. They do not apply to a clip yet. The Titles tab is separate from subtitles. Drag a card onto the TEXT lane (`TITLE` payload, kind 0–7). Kinds, in order, are Center, Upper, Lower, Credits, Side, Corner, Bar, Closing. Do not rename or reorder them. A title is not a subtitle and not an overlay. The lane is above SUBS. Drag the bar to move it in time, drag an edge to trim. Click opens the Title panel (two lines, color, shadow, border, border color, face, script second line). Drag the words in the preview to place them (`x` and `y`, 0–1). Delete removes the selected title. Projects store `T kind start dur x y fillR fillG fillB edgeR edgeG edgeB edgeAmt shade face script text<tab>sub`. A `T` line with only the first five numbers still loads and takes that kind's default look. Old projects have no `T` lines. Undo stores the titles with the rest of the edit. Faces are 0 serif, 1 sans, 2 script, 3 serif bold (Palatino, Georgia, Segoe Script, and bold fallbacks; Hebrew glyphs fall back to the subtitle face). Do not draw titles with eight offset copies. Preview and export thicken the glyph quad (`TitleShellOf`: shadow grows 0.042 and 0.014, the soft border is `edgeAmt * 1.40` then `* 0.62`). Subtitles keep their own round stroke. Export draws titles even when burned subtitles are off. The timeline ruler stays pinned.
     Vertical scroll is only `tlbody` (the channels). Horizontal scroll is
     that same body; the ruler copies it with `SetNextWindowScroll`. Do not
     put the ruler back inside the vertical scroller. Time 0 is the same
@@ -595,8 +595,9 @@ Phases:
 Subtitles: burned during phase 0 only when `burnSubs && !rifeOn`. If RIFE is on,
 they burn inside `StepRife`, on the full-rate frames. `StampGlyph` samples the atlas with bilinear alpha and a round stroke. A
 sample that leaves that glyph's quad is 0, so the border cannot pick up the
-next letter in the atlas. Do not put the eight nearest-neighbor copies back. The preview stroke is the same circle,
+next letter in the atlas. Do not put the eight nearest-neighbor copies back. The subtitle preview stroke is the same circle,
 and the font texture is `GL_LINEAR`. The subtitle face is Segoe UI at 160px.
+Titles do not use that circle. An opacity argument on `StampGlyph` defaults to 1 and must not change the subtitle stroke.
 
 `CloseAll` deletes `*.rife-tmp.mp4` and calls `RifeShutdown()` if RIFE was on.
 There is no second upscale pass.

@@ -178,6 +178,12 @@ struct TitleCard {
     std::string sub;
     float x = 0.5f;
     float y = 0.46f;
+    float fill[3] = {0.96f, 0.91f, 0.78f};
+    float edge[3] = {0.10f, 0.07f, 0.04f};
+    float edgeAmt = 0.010f;
+    float shade = 0.46f;
+    int face = 3;
+    int scriptLine = 0;
 };
 
 struct SubStyle {
@@ -373,6 +379,10 @@ bool fitValid = false;
 ImVec2 fitA(0, 0), fitB(0, 0);
 int gsDrawClip = -1;
 ImFont* subtitleFont = nullptr;
+ImFont* titleSerif = nullptr;
+ImFont* titleBold = nullptr;
+ImFont* titleSans = nullptr;
+ImFont* titleScript = nullptr;
 BusSegment previewGrade;
 bool previewGradeOn = false;
 int colorClip = -1;
@@ -4715,7 +4725,7 @@ static void BlendPixel(uint8_t* d, unsigned char cr, unsigned char cg, unsigned 
 
 static void StampGlyph(uint8_t* canvas, int cw, int ch, const ImFontGlyph* g, float x0, float y0, float x1, float y1,
                        unsigned char cr, unsigned char cg, unsigned char cb,
-                       unsigned char br, unsigned char bgc, unsigned char bb, float edge) {
+                       unsigned char br, unsigned char bgc, unsigned char bb, float edge, float opacity = 1.0f) {
     if (!g || fontAtlas.empty() || x1 <= x0 || y1 <= y0) return;
     float gw = x1 - x0;
     float gh = y1 - y0;
@@ -4761,14 +4771,14 @@ static void StampGlyph(uint8_t* canvas, int cw, int ch, const ImFontGlyph* g, fl
             }
             uint8_t* d = canvas + ((size_t)y * (size_t)cw + (size_t)x) * 4;
             if (rings) BlendPixel(d, br, bgc, bb, stroke);
-            BlendPixel(d, cr, cg, cb, fill);
+            BlendPixel(d, cr, cg, cb, fill * opacity);
         }
     }
 }
 
 static void DrawTextLine(uint8_t* canvas, int cw, int ch, ImFont* font, float size, float x, float y, const std::string& text,
                          unsigned char cr, unsigned char cg, unsigned char cb,
-                         unsigned char br, unsigned char bgc, unsigned char bb, float edge) {
+                         unsigned char br, unsigned char bgc, unsigned char bb, float edge, float opacity = 1.0f) {
     if (!font) return;
     float scale = size / font->FontSize;
     const char* p = text.c_str();
@@ -4777,7 +4787,7 @@ static void DrawTextLine(uint8_t* canvas, int cw, int ch, ImFont* font, float si
         const ImFontGlyph* g = font->FindGlyph((ImWchar)cp);
         if (!g) { x += size * 0.5f; continue; }
         StampGlyph(canvas, cw, ch, g, x + g->X0 * scale, y + g->Y0 * scale, x + g->X1 * scale, y + g->Y1 * scale,
-                   cr, cg, cb, br, bgc, bb, edge);
+                   cr, cg, cb, br, bgc, bb, edge, opacity);
         x += g->AdvanceX * scale;
     }
 }
@@ -4797,7 +4807,43 @@ static const char* TitleKindName(int kind) {
     return names[kind];
 }
 
+static void TitleLook(TitleCard& t) {
+    t.fill[0] = 0.96f; t.fill[1] = 0.91f; t.fill[2] = 0.78f;
+    t.edge[0] = 0.10f; t.edge[1] = 0.07f; t.edge[2] = 0.04f;
+    t.edgeAmt = 0.010f;
+    t.shade = 0.46f;
+    t.face = 0;
+    t.scriptLine = 0;
+    switch (t.kind) {
+    case 0: t.face = 3; t.shade = 0.40f; break;
+    case 1: t.face = 0; t.edgeAmt = 0.008f; break;
+    case 2:
+        t.fill[0] = t.fill[1] = t.fill[2] = 1.0f;
+        t.edge[0] = t.edge[1] = t.edge[2] = 0.02f;
+        t.face = 1; t.shade = 0.28f; t.edgeAmt = 0.0f; t.scriptLine = 1;
+        break;
+    case 3: t.face = 0; t.scriptLine = 1; t.shade = 0.38f; t.edgeAmt = 0.008f; break;
+    case 4: t.face = 0; break;
+    case 5:
+        t.fill[0] = t.fill[1] = t.fill[2] = 1.0f;
+        t.edge[0] = t.edge[1] = t.edge[2] = 0.02f;
+        t.face = 1; t.shade = 0.40f; t.edgeAmt = 0.016f;
+        break;
+    case 6:
+        t.fill[0] = t.fill[1] = t.fill[2] = 1.0f;
+        t.face = 1; t.shade = 0.0f; t.edgeAmt = 0.0f;
+        break;
+    case 7:
+        t.fill[0] = 0.98f; t.fill[1] = 0.84f; t.fill[2] = 0.32f;
+        t.edge[0] = 0.16f; t.edge[1] = 0.07f; t.edge[2] = 0.02f;
+        t.face = 3; t.shade = 0.42f; t.edgeAmt = 0.012f;
+        break;
+    default: break;
+    }
+}
+
 static void TitleDefaults(TitleCard& t) {
+    TitleLook(t);
     t.text = "Title";
     t.sub.clear();
     t.x = 0.5f;
@@ -4821,21 +4867,22 @@ struct TitlePlace {
     int align = 0;
     bool bar = false;
     bool subAbove = false;
+    float track = 0.0f;
 };
 
 static TitlePlace TitlePlaceOf(int kind, float frameH) {
     TitlePlace p;
     if (frameH < 40.0f) frameH = 40.0f;
-    p.size = frameH * 0.072f;
-    p.subSize = frameH * 0.036f;
+    p.size = frameH * 0.098f;
+    p.subSize = frameH * 0.038f;
     switch (kind) {
-    case 1: p.size = frameH * 0.064f; break;
-    case 2: p.size = frameH * 0.050f; p.subSize = frameH * 0.030f; p.bar = true; break;
-    case 3: p.size = frameH * 0.040f; p.subSize = frameH * 0.028f; p.subAbove = true; break;
-    case 4: p.align = 1; p.size = frameH * 0.056f; break;
-    case 5: p.align = 1; p.size = frameH * 0.032f; break;
-    case 6: p.size = frameH * 0.046f; p.subSize = frameH * 0.026f; p.bar = true; break;
-    case 7: p.size = frameH * 0.090f; break;
+    case 1: p.size = frameH * 0.062f; p.track = 0.045f; break;
+    case 2: p.size = frameH * 0.048f; p.subSize = frameH * 0.032f; p.bar = true; break;
+    case 3: p.size = frameH * 0.046f; p.subSize = frameH * 0.034f; p.subAbove = true; break;
+    case 4: p.align = 1; p.size = frameH * 0.058f; break;
+    case 5: p.align = 1; p.size = frameH * 0.030f; break;
+    case 6: p.size = frameH * 0.044f; p.subSize = frameH * 0.026f; p.bar = true; break;
+    case 7: p.size = frameH * 0.086f; break;
     default: break;
     }
     if (p.size < 14.0f) p.size = 14.0f;
@@ -4912,10 +4959,123 @@ static void FillBar(uint8_t* canvas, int cw, int ch, int x0, int y0, int x1, int
     }
 }
 
+static ImFont* FaceFont(int face) {
+    ImFont* chosen = nullptr;
+    if (face == 1) chosen = titleSans ? titleSans : subtitleFont;
+    else if (face == 2) chosen = titleScript ? titleScript : titleSerif;
+    else if (face == 3) chosen = titleBold ? titleBold : titleSerif;
+    else chosen = titleSerif;
+    if (!chosen) chosen = subtitleFont ? subtitleFont : ImGui::GetFont();
+    return chosen;
+}
+
+static const ImFontGlyph* TakeGlyph(ImFont* want, unsigned cp, ImFont*& used) {
+    used = nullptr;
+    if (want) {
+        const ImFontGlyph* g = want->FindGlyph((ImWchar)cp);
+        if (g && g->Codepoint == (ImWchar)cp) { used = want; return g; }
+    }
+    ImFont* fb = subtitleFont ? subtitleFont : ImGui::GetFont();
+    if (!fb) return nullptr;
+    used = fb;
+    return fb->FindGlyph((ImWchar)cp);
+}
+
+static float TitleWidth(int face, float size, const std::string& text, float track) {
+    ImFont* want = FaceFont(face);
+    if (!want || text.empty() || size < 1.0f) return 0.0f;
+    const char* p = text.c_str();
+    float x = 0.0f;
+    bool gap = false;
+    while (*p) {
+        unsigned cp = DecodeUtf8(p);
+        ImFont* used = nullptr;
+        const ImFontGlyph* g = TakeGlyph(want, cp, used);
+        if (!g || !used || used->FontSize < 1.0f) { x += size * 0.5f; gap = true; continue; }
+        if (gap) x += track * size;
+        gap = true;
+        x += g->AdvanceX * (size / used->FontSize);
+    }
+    return x;
+}
+
+static void TitleBlit(uint8_t* canvas, int cw, int ch, int face, float size, float x, float y,
+                      const std::string& text, float track, float grow,
+                      unsigned char r, unsigned char g, unsigned char b, float opacity) {
+    ImFont* want = FaceFont(face);
+    if (!want || text.empty() || opacity < 0.004f) return;
+    const char* p = text.c_str();
+    bool gap = false;
+    while (*p) {
+        unsigned cp = DecodeUtf8(p);
+        ImFont* used = nullptr;
+        const ImFontGlyph* g = TakeGlyph(want, cp, used);
+        if (!g || !used || used->FontSize < 1.0f) { x += size * 0.5f; gap = true; continue; }
+        if (gap) x += track * size;
+        gap = true;
+        float scale = size / used->FontSize;
+        StampGlyph(canvas, cw, ch, g,
+                   x + g->X0 * scale - grow, y + g->Y0 * scale - grow,
+                   x + g->X1 * scale + grow, y + g->Y1 * scale + grow,
+                   r, g, b, 0, 0, 0, 0.0f, opacity);
+        x += g->AdvanceX * scale;
+    }
+}
+
+struct TitleShell {
+    float shadeGrow = 0.0f;
+    float shadeY = 0.0f;
+    float shadeGrow2 = 0.0f;
+    float shadeY2 = 0.0f;
+    float edgeOuter = 0.0f;
+    float edgeInner = 0.0f;
+};
+
+static TitleShell TitleShellOf(float size, float edgeAmt) {
+    TitleShell s;
+    s.shadeGrow = size * 0.042f;
+    s.shadeY = size * 0.020f;
+    s.shadeGrow2 = size * 0.014f;
+    s.shadeY2 = size * 0.008f;
+    if (edgeAmt > 0.001f) {
+        s.edgeOuter = size * edgeAmt * 1.40f;
+        s.edgeInner = size * edgeAmt * 0.62f;
+    }
+    return s;
+}
+
+static unsigned char UnitByte(float v) {
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    return (unsigned char)std::lround(v * 255.0f);
+}
+
+static void TitlePaintCpu(uint8_t* canvas, int cw, int ch, int face, float size, float x, float y,
+                          const std::string& text, float track,
+                          const float fill[3], const float edge[3], float edgeAmt, float shade) {
+    if (!canvas || text.empty() || size < 2.0f) return;
+    if (shade < 0.0f) shade = 0.0f;
+    if (shade > 1.0f) shade = 1.0f;
+    if (edgeAmt < 0.0f) edgeAmt = 0.0f;
+    if (edgeAmt > 0.08f) edgeAmt = 0.08f;
+    TitleShell sh = TitleShellOf(size, edgeAmt);
+    if (shade > 0.02f) {
+        TitleBlit(canvas, cw, ch, face, size, x, y + sh.shadeY, text, track, sh.shadeGrow, 0, 0, 0, shade * 0.22f);
+        TitleBlit(canvas, cw, ch, face, size, x + size * 0.004f, y + sh.shadeY2, text, track, sh.shadeGrow2, 0, 0, 0, shade * 0.40f);
+    }
+    if (sh.edgeOuter > 0.2f && edge) {
+        unsigned char er = UnitByte(edge[0]), eg = UnitByte(edge[1]), eb = UnitByte(edge[2]);
+        TitleBlit(canvas, cw, ch, face, size, x, y, text, track, sh.edgeOuter, er, eg, eb, 0.40f);
+        TitleBlit(canvas, cw, ch, face, size, x, y, text, track, sh.edgeInner, er, eg, eb, 0.95f);
+    }
+    unsigned char fr = UnitByte(fill ? fill[0] : 1.0f);
+    unsigned char fg = UnitByte(fill ? fill[1] : 1.0f);
+    unsigned char fb = UnitByte(fill ? fill[2] : 1.0f);
+    TitleBlit(canvas, cw, ch, face, size, x, y, text, track, 0.0f, fr, fg, fb, 1.0f);
+}
+
 static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
     if (!canvas || cw < 8 || ch < 8 || fontAtlas.empty()) return;
-    ImFont* font = subtitleFont ? subtitleFont : ImGui::GetFont();
-    if (!font) return;
     for (int i = 0; i < (int)titles.size(); i++) {
         const TitleCard& card = titles[i];
         if (card.text.empty() && card.sub.empty()) continue;
@@ -4923,8 +5083,10 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
         TitlePlace place = TitlePlaceOf(card.kind, (float)ch);
         std::string main = HasHebrew(card.text) ? ReverseUtf8(card.text) : card.text;
         std::string under = HasHebrew(card.sub) ? ReverseUtf8(card.sub) : card.sub;
+        int subFace = (card.scriptLine && titleScript) ? 2 : card.face;
+        float subSize = place.subSize * (subFace == 2 ? 1.22f : 1.0f);
         float lineH = place.size * 1.12f;
-        float subH = place.subSize * 1.12f;
+        float subH = subSize * (subFace == 2 ? 1.28f : 1.12f);
         float block = 0;
         if (!main.empty()) block += lineH;
         if (!under.empty()) block += subH;
@@ -4932,10 +5094,9 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
         float ax = card.x * (float)cw;
         float ay = card.y * (float)ch;
         float y = ay - block * 0.5f;
-        auto widthOf = [&](const std::string& s, float sz) { return TextWidth(font, sz, s); };
-        float widest = 0;
-        if (!main.empty()) widest = std::max(widest, widthOf(main, place.size));
-        if (!under.empty()) widest = std::max(widest, widthOf(under, place.subSize));
+        float mainW = main.empty() ? 0.0f : TitleWidth(card.face, place.size, main, place.track);
+        float subW = under.empty() ? 0.0f : TitleWidth(subFace, subSize, under, 0.0f);
+        float widest = std::max(mainW, subW);
         float left = place.align == 1 ? ax : ax - widest * 0.5f;
         if (place.bar) {
             int x0 = (int)(left - place.size * 0.45f);
@@ -4946,21 +5107,20 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
             }
             FillBar(canvas, cw, ch, x0, (int)(y - place.size * 0.2f), x1, (int)(y + block + place.size * 0.15f), 0.72f);
         }
-        auto one = [&](const std::string& s, float sz, float yy) {
+        auto one = [&](const std::string& s, int face, float sz, float yy, float track) {
             if (s.empty()) return;
-            float w = widthOf(s, sz);
+            float w = TitleWidth(face, sz, s, track);
             float x = place.align == 1 ? left : ax - w * 0.5f;
-            float edge = std::max(1.0f, sz * 0.045f);
-            DrawTextLine(canvas, cw, ch, font, sz, x, yy, s, 245, 245, 245, 0, 0, 0, edge);
+            TitlePaintCpu(canvas, cw, ch, face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade);
         };
         if (place.subAbove) {
-            one(under, place.subSize, y);
+            one(under, subFace, subSize, y, 0.0f);
             if (!under.empty()) y += subH;
-            one(main, place.size, y);
+            one(main, card.face, place.size, y, place.track);
         } else {
-            one(main, place.size, y);
+            one(main, card.face, place.size, y, place.track);
             if (!main.empty()) y += lineH;
-            one(under, place.subSize, y);
+            one(under, subFace, subSize, y, 0.0f);
         }
     }
 }
@@ -6323,11 +6483,19 @@ static void DrawAnimCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
 
 static void DrawTitleCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
     if (!dl) return;
-    dl->AddRectFilled(p0, p1, IM_COL32(8, 8, 12, 255), 2.0f);
+    ImU32 bg = IM_COL32(16, 34, 26, 255);
+    if (kind == 7 || kind == 3) bg = IM_COL32(16, 20, 46, 255);
+    if (kind == 2 || kind == 6) bg = IM_COL32(10, 12, 16, 255);
+    dl->AddRectFilled(p0, p1, bg, 2.0f);
     dl->PushClipRect(p0, p1, true);
     float w = p1.x - p0.x;
     float h = p1.y - p0.y;
-    ImFont* font = ImGui::GetFont();
+    TitleCard sample;
+    sample.kind = kind;
+    TitleLook(sample);
+    ImFont* font = FaceFont(sample.face);
+    if (!font) font = ImGui::GetFont();
+    ImFont* subFont = (sample.scriptLine && titleScript) ? titleScript : font;
     const char* main = "Title";
     const char* under = nullptr;
     float cx = (p0.x + p1.x) * 0.5f;
@@ -6342,20 +6510,25 @@ static void DrawTitleCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
     else if (kind == 4) { main = "Chapter"; left = true; cx = p0.x + w * 0.12f; }
     else if (kind == 5) { main = "Note"; left = true; cx = p0.x + w * 0.1f; cy = p0.y + h * 0.28f; big = subPx; }
     else if (kind == 6) { main = "Title"; under = "Line"; cy = p0.y + h * 0.74f; bar = true; }
-    else if (kind == 7) { main = "End"; big = std::max(13.0f, h * 0.34f); }
+    else if (kind == 7) { main = "The End"; big = std::max(12.0f, h * 0.30f); }
     if (bar) {
         float y0 = cy - h * 0.22f;
         float y1 = cy + h * 0.22f;
         dl->AddRectFilled(ImVec2(p0.x, y0), ImVec2(p1.x, y1), IM_COL32(20, 24, 32, 230));
     }
-    auto textAt = [&](const char* s, float size, float y, ImU32 col) {
-        ImVec2 ts = font->CalcTextSizeA(size, 100000.0f, 0.0f, s);
+    auto textAt = [&](const char* s, ImFont* fnt, float size, float y, const float col[3]) {
+        if (!s || !fnt) return;
+        ImVec2 ts = fnt->CalcTextSizeA(size, 100000.0f, 0.0f, s);
         float x = left ? cx : cx - ts.x * 0.5f;
-        dl->AddText(font, size, ImVec2(x, y), col, s);
+        dl->AddText(fnt, size, ImVec2(x + 1.0f, y + 1.0f), IM_COL32(0, 0, 0, 110), s);
+        int r = (int)UnitByte(col[0]);
+        int g = (int)UnitByte(col[1]);
+        int b = (int)UnitByte(col[2]);
+        dl->AddText(fnt, size, ImVec2(x, y), IM_COL32(r, g, b, 255), s);
     };
-    if (kind == 3 && under) textAt(under, subPx, cy - subPx * 1.3f, IM_COL32(180, 180, 180, 255));
-    textAt(main, big, cy - big * 0.5f, IM_COL32(245, 245, 245, 255));
-    if (kind != 3 && under) textAt(under, subPx, cy + big * 0.45f, IM_COL32(190, 190, 190, 255));
+    if (kind == 3 && under) textAt(under, subFont, subPx, cy - subPx * 1.3f, sample.fill);
+    textAt(main, font, big, cy - big * 0.5f, sample.fill);
+    if (kind != 3 && under) textAt(under, subFont, subPx, cy + big * 0.45f, sample.fill);
     dl->PopClipRect();
     dl->AddRect(p0, p1, IM_COL32(78, 82, 96, 255), 2.0f);
 }
@@ -6954,6 +7127,61 @@ static void DrawLineGL(ImFont* font, float size, float x, float y, const std::st
     }
 }
 
+static void DrawTitleRunGL(int face, float size, float x, float y, const std::string& text, float track, float grow) {
+    ImFont* want = FaceFont(face);
+    if (!want || text.empty()) return;
+    const char* p = text.c_str();
+    bool gap = false;
+    while (*p) {
+        unsigned cp = DecodeUtf8(p);
+        ImFont* used = nullptr;
+        const ImFontGlyph* g = TakeGlyph(want, cp, used);
+        if (!g || !used || used->FontSize < 1.0f) { x += size * 0.5f; gap = true; continue; }
+        if (gap) x += track * size;
+        gap = true;
+        float scale = size / used->FontSize;
+        DrawGlyphQuad(g, x + g->X0 * scale - grow, y + g->Y0 * scale - grow, x + g->X1 * scale + grow, y + g->Y1 * scale + grow);
+        x += g->AdvanceX * scale;
+    }
+}
+
+static void TitlePaintGL(int face, float size, float x, float y, const std::string& text, float track,
+                         const float fill[3], const float edge[3], float edgeAmt, float shade) {
+    if (text.empty() || size < 2.0f) return;
+    if (shade < 0.0f) shade = 0.0f;
+    if (shade > 1.0f) shade = 1.0f;
+    if (edgeAmt < 0.0f) edgeAmt = 0.0f;
+    if (edgeAmt > 0.08f) edgeAmt = 0.08f;
+    TitleShell sh = TitleShellOf(size, edgeAmt);
+    if (shade > 0.02f) {
+        glColor4f(0.0f, 0.0f, 0.0f, shade * 0.22f);
+        glBegin(GL_QUADS);
+        DrawTitleRunGL(face, size, x, y + sh.shadeY, text, track, sh.shadeGrow);
+        glEnd();
+        glColor4f(0.0f, 0.0f, 0.0f, shade * 0.42f);
+        glBegin(GL_QUADS);
+        DrawTitleRunGL(face, size, x + size * 0.004f, y + sh.shadeY2, text, track, sh.shadeGrow2);
+        glEnd();
+    }
+    if (sh.edgeOuter > 0.2f && edge) {
+        glColor4f(edge[0], edge[1], edge[2], 0.40f);
+        glBegin(GL_QUADS);
+        DrawTitleRunGL(face, size, x, y, text, track, sh.edgeOuter);
+        glEnd();
+        glColor4f(edge[0], edge[1], edge[2], 0.95f);
+        glBegin(GL_QUADS);
+        DrawTitleRunGL(face, size, x, y, text, track, sh.edgeInner);
+        glEnd();
+    }
+    float fr = fill ? fill[0] : 1.0f;
+    float fg = fill ? fill[1] : 1.0f;
+    float fb = fill ? fill[2] : 1.0f;
+    glColor4f(fr, fg, fb, 1.0f);
+    glBegin(GL_QUADS);
+    DrawTitleRunGL(face, size, x, y, text, track, 0.0f);
+    glEnd();
+}
+
 void DrawPreviewSubs(ImVec2 pic0, ImVec2 pic1) {
     std::vector<int> ids;
     ActiveSubs(currentTime, ids);
@@ -7050,8 +7278,6 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
         if (!card.text.empty() || !card.sub.empty()) { any = true; break; }
     }
     if (!any) return;
-    ImFont* font = subtitleFont ? subtitleFont : ImGui::GetFont();
-    if (!font) return;
     ImGuiIO& io = ImGui::GetIO();
     if (pglUseProgram) pglUseProgram(0);
     glDisable(GL_DEPTH_TEST);
@@ -7085,8 +7311,10 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
         TitlePlace place = TitlePlaceOf(card.kind, fh);
         std::string main = HasHebrew(card.text) ? ReverseUtf8(card.text) : card.text;
         std::string under = HasHebrew(card.sub) ? ReverseUtf8(card.sub) : card.sub;
+        int subFace = (card.scriptLine && titleScript) ? 2 : card.face;
+        float subSize = place.subSize * (subFace == 2 ? 1.22f : 1.0f);
         float lineH = place.size * 1.12f;
-        float subH = place.subSize * 1.12f;
+        float subH = subSize * (subFace == 2 ? 1.28f : 1.12f);
         float block = 0;
         if (!main.empty()) block += lineH;
         if (!under.empty()) block += subH;
@@ -7094,9 +7322,9 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
         float ax = pic0.x + card.x * fw;
         float ay = pic0.y + card.y * fh;
         float y = ay - block * 0.5f;
-        float widest = 0;
-        if (!main.empty()) widest = std::max(widest, TextWidth(font, place.size, main));
-        if (!under.empty()) widest = std::max(widest, TextWidth(font, place.subSize, under));
+        float mainW = main.empty() ? 0.0f : TitleWidth(card.face, place.size, main, place.track);
+        float subW = under.empty() ? 0.0f : TitleWidth(subFace, subSize, under, 0.0f);
+        float widest = std::max(mainW, subW);
         float left = place.align == 1 ? ax : ax - widest * 0.5f;
         if (place.bar) {
             glDisable(GL_TEXTURE_2D);
@@ -7115,32 +7343,21 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
         }
-        auto one = [&](const std::string& s, float sz, float yy) {
+        auto one = [&](const std::string& s, int face, float sz, float yy, float track) {
             if (s.empty()) return;
-            float w = TextWidth(font, sz, s);
+            float w = TitleWidth(face, sz, s, track);
             float x = place.align == 1 ? left : ax - w * 0.5f;
-            float edge = std::max(1.0f, sz * 0.05f);
-            glColor3f(0, 0, 0);
-            glBegin(GL_QUADS);
-            for (int k = 0; k < 8; k++) {
-                float ang = (float)k * 6.2831853f / 8.0f;
-                DrawLineGL(font, sz, x + std::cos(ang) * edge, yy + std::sin(ang) * edge, s);
-            }
-            glEnd();
-            glColor3f(0.96f, 0.96f, 0.96f);
-            glBegin(GL_QUADS);
-            DrawLineGL(font, sz, x, yy, s);
-            glEnd();
+            TitlePaintGL(face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade);
         };
         float top = y;
         if (place.subAbove) {
-            one(under, place.subSize, y);
+            one(under, subFace, subSize, y, 0.0f);
             if (!under.empty()) y += subH;
-            one(main, place.size, y);
+            one(main, card.face, place.size, y, place.track);
         } else {
-            one(main, place.size, y);
+            one(main, card.face, place.size, y, place.track);
             if (!main.empty()) y += lineH;
-            one(under, place.subSize, y);
+            one(under, subFace, subSize, y, 0.0f);
         }
         if (i == selectedTitle) {
             float x0 = left - 8.0f;
@@ -9476,7 +9693,10 @@ bool SaveProject(const std::string& path) {
         std::string b = card.sub;
         for (char& ch : a) if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
         for (char& ch : b) if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
-        fprintf(f, "T %d %.4f %.4f %.4f %.4f %s\t%s\n", card.kind, card.start, card.duration, card.x, card.y, a.c_str(), b.c_str());
+        fprintf(f, "T %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %d %d %s\t%s\n",
+            card.kind, card.start, card.duration, card.x, card.y,
+            card.fill[0], card.fill[1], card.fill[2], card.edge[0], card.edge[1], card.edge[2],
+            card.edgeAmt, card.shade, card.face, card.scriptLine, a.c_str(), b.c_str());
     }
     fclose(f);
     return true;
@@ -9607,7 +9827,10 @@ static std::string EditSignature(const EditSnap& e) {
     o << e.titles.size() << '\n';
     for (const auto& card : e.titles)
         o << card.kind << '\t' << card.start << '\t' << card.duration << '\t' << card.x << '\t' << card.y << '\t'
-          << card.text << '\t' << card.sub << '\n';
+          << card.text << '\t' << card.sub << '\t'
+          << card.fill[0] << '\t' << card.fill[1] << '\t' << card.fill[2] << '\t'
+          << card.edge[0] << '\t' << card.edge[1] << '\t' << card.edge[2] << '\t'
+          << card.edgeAmt << '\t' << card.shade << '\t' << card.face << '\t' << card.scriptLine << '\n';
     o << e.overlays.size() << '\n';
     for (const auto& fx : e.overlays) {
         o << fx.kind << '\t' << fx.start << '\t' << fx.duration << '\t' << fx.x << '\t' << fx.y << '\t'
@@ -10057,11 +10280,15 @@ bool LoadProject(const std::string& path) {
                 subs.push_back(s);
             }
         } else if (line[0] == 'T' && line[1] == ' ') {
-            int kind = 0;
+            int kind = 0, face = 0, scriptLine = 0;
             float st = 0, dur = 4, x = 0.5f, y = 0.5f;
+            float fr = 1, fg = 1, fb = 1, er = 0, eg = 0, eb = 0, edgeAmt = 0, shade = 0.5f;
             char* rest = line + 2;
-            if (sscanf(rest, "%d %f %f %f %f", &kind, &st, &dur, &x, &y) == 5) {
-                for (int n = 0; n < 5; n++) {
+            int n = sscanf(rest, "%d %f %f %f %f %f %f %f %f %f %f %f %f %d %d",
+                &kind, &st, &dur, &x, &y, &fr, &fg, &fb, &er, &eg, &eb, &edgeAmt, &shade, &face, &scriptLine);
+            if (n >= 5) {
+                int skip = (n == 15) ? 15 : 5;
+                for (int k = 0; k < skip; k++) {
                     while (*rest && *rest != ' ') rest++;
                     if (*rest) rest++;
                 }
@@ -10073,6 +10300,17 @@ bool LoadProject(const std::string& path) {
                 card.duration = dur < 0.2f ? 0.2f : dur;
                 card.x = x < 0.02f ? 0.02f : (x > 0.98f ? 0.98f : x);
                 card.y = y < 0.02f ? 0.02f : (y > 0.98f ? 0.98f : y);
+                TitleLook(card);
+                if (n == 15) {
+                    card.fill[0] = Clamp01(fr); card.fill[1] = Clamp01(fg); card.fill[2] = Clamp01(fb);
+                    card.edge[0] = Clamp01(er); card.edge[1] = Clamp01(eg); card.edge[2] = Clamp01(eb);
+                    if (edgeAmt < 0.0f) edgeAmt = 0.0f;
+                    if (edgeAmt > 0.08f) edgeAmt = 0.08f;
+                    card.edgeAmt = edgeAmt;
+                    card.shade = Clamp01(shade);
+                    card.face = (face < 0 || face > 3) ? 0 : face;
+                    card.scriptLine = scriptLine ? 1 : 0;
+                }
                 size_t tab = body.find('\t');
                 if (tab == std::string::npos) card.text = body;
                 else {
@@ -10524,6 +10762,45 @@ int main(int argc, char* argv[]) {
         subtitleFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 160.0f, &subCfg, ranges);
         if (!subtitleFont)
             subtitleFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\arial.ttf", 160.0f, &subCfg, ranges);
+        ImFontConfig lookCfg;
+        lookCfg.OversampleH = 2;
+        lookCfg.OversampleV = 2;
+        lookCfg.PixelSnapH = false;
+        auto addFace = [&](const char* const* paths, int count) -> ImFont* {
+            for (int i = 0; i < count; i++) {
+                ImFont* got = io.Fonts->AddFontFromFileTTF(paths[i], 128.0f, &lookCfg, ranges);
+                if (got) return got;
+            }
+            return nullptr;
+        };
+        const char* serifList[] = {
+            "C:\\Windows\\Fonts\\pala.ttf",
+            "C:\\Windows\\Fonts\\georgia.ttf",
+            "C:\\Windows\\Fonts\\constan.ttf",
+            "C:\\Windows\\Fonts\\times.ttf"
+        };
+        const char* boldList[] = {
+            "C:\\Windows\\Fonts\\palab.ttf",
+            "C:\\Windows\\Fonts\\georgiab.ttf",
+            "C:\\Windows\\Fonts\\constanb.ttf",
+            "C:\\Windows\\Fonts\\timesbd.ttf"
+        };
+        const char* sansList[] = {
+            "C:\\Windows\\Fonts\\segoeuib.ttf",
+            "C:\\Windows\\Fonts\\calibrib.ttf",
+            "C:\\Windows\\Fonts\\arialbd.ttf"
+        };
+        const char* scriptList[] = {
+            "C:\\Windows\\Fonts\\segoesc.ttf",
+            "C:\\Windows\\Fonts\\MTCORSVA.TTF",
+            "C:\\Windows\\Fonts\\ITCEDSCR.TTF",
+            "C:\\Windows\\Fonts\\Gabriola.ttf",
+            "C:\\Windows\\Fonts\\FREESCPT.TTF"
+        };
+        titleSerif = addFace(serifList, 4);
+        titleBold = addFace(boldList, 4);
+        titleSans = addFace(sansList, 3);
+        titleScript = addFace(scriptList, 5);
     }
     ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
     ImGui_ImplOpenGL3_Init("#version 130");
@@ -12802,6 +13079,17 @@ int main(int argc, char* argv[]) {
                 std::string b = titleBuf[1];
                 card.text = HasHebrew(a) ? ReverseUtf8(a) : a;
                 card.sub = HasHebrew(b) ? ReverseUtf8(b) : b;
+                ImGui::ColorEdit3("Color", card.fill);
+                ImGui::SliderFloat("Shadow", &card.shade, 0.0f, 1.0f, "%.2f");
+                ImGui::SliderFloat("Border", &card.edgeAmt, 0.0f, 0.06f, "%.3f");
+                ImGui::ColorEdit3("Border color", card.edge);
+                ImGui::TextDisabled("Border is a soft edge. 0 is clean.");
+                const char* faces[] = {"Serif", "Sans", "Script", "Serif bold"};
+                int face = card.face;
+                if (face < 0 || face > 3) face = 0;
+                if (ImGui::Combo("Face", &face, faces, 4)) card.face = face;
+                bool script = card.scriptLine != 0;
+                if (ImGui::Checkbox("Script second line", &script)) card.scriptLine = script ? 1 : 0;
                 ImVec2 w0 = ImGui::GetWindowPos();
                 titlePanelRect = ImVec4(w0.x, w0.y, w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
                 titlePanelHolds = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
