@@ -97,7 +97,9 @@ ripple insert, or panels-above-timeline.
   from swscale as transparent: the green-screen shader multiplies by that
   byte, so the GS layer vanishes and the preview is black, and the export
   file is black while the unkeyed picture still showed. Letterbox, pillarbox,
-  and PNG keep their real alpha. Green-screen tracks are not RAM-cached.
+  and PNG keep their real alpha. A PNG on a video track is blended over the
+  clip below, in preview and export. Green screen stays above it. Do not
+  treat a normal video's missing alpha as transparency. Green-screen tracks are not RAM-cached.
 - The timeline ruler stays pinned while the channels scroll vertically.
   Horizontal scroll stays shared (`tlbody` scroll, ruler follows). BUS uses
   the same `SameLine(46)` time origin as FX, GS, SUBS, and V/A. Do not add

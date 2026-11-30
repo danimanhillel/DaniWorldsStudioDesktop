@@ -722,7 +722,11 @@ Opacity (`RampAt` — the user asked to flip the previous curve):
   `c.a`, so a 0 byte makes the GS layer vanish and the preview is black.
   Export must not treat that 0 as transparent either, or the movie is black
   while blending is off on the main picture. Letterbox, pillarbox, and PNG
-  still use their real alpha. Do not force those opaque.
+  still use their real alpha. A `.png` on V1, V2, or V3 is blended over the
+  clip underneath, in preview and export, so transparent pixels show that
+  clip. Green screen stays above the PNG. `FrontLeavesGaps` is true for that
+  PNG whenever something is under it, even if the file fills the frame. Do
+  not force those pixels opaque, and do not do this for a normal video frame.
 - `FrontLeavesGaps` returns true when the front `OpacityAt` is below 0.98
   and something is underneath, so a faded body shows that clip and not black.
   GS opacity is `gsOpacity * OpacityAt`.

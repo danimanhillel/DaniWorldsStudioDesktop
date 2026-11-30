@@ -454,6 +454,17 @@ const BusSegment* activeGrade = nullptr;
 typedef void (APIENTRY *PFN_glUseProgramProc)(GLuint);
 PFN_glUseProgramProc pglUseProgram = nullptr;
 
+static bool PathIsPng(const std::string& path) {
+    if (path.size() < 4) return false;
+    size_t n = path.size();
+    char a = path[n - 3], b = path[n - 2], c = path[n - 1];
+    if (path[n - 4] != '.') return false;
+    if (a == 'P') a = 'p';
+    if (b == 'N') b = 'n';
+    if (c == 'G') c = 'g';
+    return a == 'p' && b == 'n' && c == 'g';
+}
+
 #ifdef HAVE_FFMPEG
 struct AudioSrc {
     int mediaId = -1;
@@ -586,6 +597,12 @@ static void OpaqueIfNoAlpha(uint8_t* rgba, int w, int h, int stride, AVPixelForm
     }
 }
 
+static void KeepSwsAlpha(SwsContext* sws) {
+    if (!sws) return;
+    const int* coef = sws_getCoefficients(SWS_CS_DEFAULT);
+    sws_setColorspaceDetails(sws, coef, 1, coef, 1, 0, 1 << 16, 1 << 16);
+}
+
 class VideoPlayer {
 public:
     AVFormatContext* fmtCtx = nullptr;
@@ -601,6 +618,7 @@ public:
     GLuint texture = 0;
     bool hasFrame = false;
     bool still = false;
+    bool keepAlpha = false;
     double lastPts = -1;
     AVPixelFormat swsFmt = AV_PIX_FMT_NONE;
     const char* decName = "CPU";
@@ -610,6 +628,7 @@ public:
 
     bool Open(const std::string& path) {
         Close();
+        keepAlpha = PathIsPng(path);
         if (path.rfind("solid:", 0) == 0) {
             int kind = 0;
             if (path == "solid:bars") kind = 1;
@@ -675,6 +694,7 @@ public:
         swsCtx = sws_getContext(srcW, srcH, srcFmt, width, height, AV_PIX_FMT_RGBA,
                                 SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
         if (!swsCtx) { lastError = "sws failed"; return false; }
+        if (keepAlpha) KeepSwsAlpha(swsCtx);
         if (!texture) glGenTextures(1, &texture);
         glBindTexture(GL_TEXTURE_2D, texture);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -737,7 +757,7 @@ public:
                         if (!src) { av_packet_free(&packet); return false; }
                         if (!EnsureTextureFrom(src)) { av_packet_free(&packet); return false; }
                         sws_scale(swsCtx, src->data, src->linesize, 0, srcH, rgbFrame->data, rgbFrame->linesize);
-                        OpaqueIfNoAlpha(rgbFrame->data[0], width, height, rgbFrame->linesize[0], (AVPixelFormat)src->format);
+                        if (!keepAlpha) OpaqueIfNoAlpha(rgbFrame->data[0], width, height, rgbFrame->linesize[0], (AVPixelFormat)src->format);
                         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
                         glBindTexture(GL_TEXTURE_2D, texture);
                         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgbFrame->data[0]);
@@ -757,7 +777,7 @@ public:
             AVFrame* src = DownloadFrame(hw, frame);
             if (src && EnsureTextureFrom(src)) {
                 sws_scale(swsCtx, src->data, src->linesize, 0, srcH, rgbFrame->data, rgbFrame->linesize);
-                OpaqueIfNoAlpha(rgbFrame->data[0], width, height, rgbFrame->linesize[0], (AVPixelFormat)src->format);
+                if (!keepAlpha) OpaqueIfNoAlpha(rgbFrame->data[0], width, height, rgbFrame->linesize[0], (AVPixelFormat)src->format);
                 glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
                 glBindTexture(GL_TEXTURE_2D, texture);
                 glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgbFrame->data[0]);
@@ -973,13 +993,16 @@ struct PreviewRam {
                     }
                     dec.sws = sws_getContext(src->width, src->height, (AVPixelFormat)src->format, dw, dh, AV_PIX_FMT_RGBA,
                                              SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+                    if (dec.sws && task.media >= 0 && task.media < (int)media.size() && PathIsPng(media[task.media].path))
+                        KeepSwsAlpha(dec.sws);
                     rgba.assign((size_t)dw * (size_t)dh * 4, 0);
                 }
                 if (!dec.sws || rgba.empty()) return;
                 uint8_t* dstData[1] = { rgba.data() };
                 int dstLines[1] = { dw * 4 };
                 sws_scale(dec.sws, src->data, src->linesize, 0, src->height, dstData, dstLines);
-                OpaqueIfNoAlpha(rgba.data(), dw, dh, dw * 4, (AVPixelFormat)src->format);
+                bool png = task.media >= 0 && task.media < (int)media.size() && PathIsPng(media[task.media].path);
+                if (!png) OpaqueIfNoAlpha(rgba.data(), dw, dh, dw * 4, (AVPixelFormat)src->format);
                 float pts = 0;
                 if (!task.image && dec.frame->best_effort_timestamp != AV_NOPTS_VALUE)
                     pts = (float)(dec.frame->best_effort_timestamp * av_q2d(dec.fmt->streams[stream]->time_base));
@@ -1446,8 +1469,9 @@ void MakeThumbnail(MediaItem& m) {
         SwsContext* sws = sws_getContext(fr->width, fr->height, (AVPixelFormat)fr->format,
                                          tw, th, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr);
         if (sws && buf) {
+            if (PathIsPng(m.path)) KeepSwsAlpha(sws);
             sws_scale(sws, fr->data, fr->linesize, 0, fr->height, rgb->data, rgb->linesize);
-            OpaqueIfNoAlpha(rgb->data[0], tw, th, rgb->linesize[0], (AVPixelFormat)fr->format);
+            if (!PathIsPng(m.path)) OpaqueIfNoAlpha(rgb->data[0], tw, th, rgb->linesize[0], (AVPixelFormat)fr->format);
             GLuint tex = 0;
             glGenTextures(1, &tex);
             glBindTexture(GL_TEXTURE_2D, tex);
@@ -2725,6 +2749,8 @@ bool ExportSession::ReadOne(ExpDec& d) {
             d.rh = src->height;
             d.sws = sws_getContext(d.rw, d.rh, srcFmt, d.rw, d.rh, AV_PIX_FMT_RGBA,
                                    SWS_BILINEAR, nullptr, nullptr, nullptr);
+            if (d.sws && d.mediaId >= 0 && d.mediaId < (int)media.size() && PathIsPng(media[d.mediaId].path))
+                KeepSwsAlpha(d.sws);
             d.rgba.assign((size_t)d.rw * (size_t)d.rh * 4, 0);
             if (d.fit) { sws_freeContext(d.fit); d.fit = nullptr; d.fitW = d.fitH = 0; }
         }
@@ -2733,7 +2759,9 @@ bool ExportSession::ReadOne(ExpDec& d) {
         int dstLines[1] = { d.rw * 4 };
         sws_scale(d.sws, src->data, src->linesize, 0, d.rh, dstData, dstLines);
         const AVPixFmtDescriptor* desc = av_pix_fmt_desc_get(srcFmt);
-        d.opaque = !(desc && (desc->flags & AV_PIX_FMT_FLAG_ALPHA));
+        bool png = d.mediaId >= 0 && d.mediaId < (int)media.size() && PathIsPng(media[d.mediaId].path);
+        bool fmtAlpha = desc && (desc->flags & AV_PIX_FMT_FLAG_ALPHA);
+        d.opaque = !(fmtAlpha || (png && (fmtAlpha || srcFmt == AV_PIX_FMT_PAL8 || srcFmt == AV_PIX_FMT_RGBA || srcFmt == AV_PIX_FMT_BGRA)));
         if (d.opaque) {
             size_t n = (size_t)d.rw * (size_t)d.rh;
             uint8_t* p = d.rgba.data();
@@ -4593,6 +4621,13 @@ static bool ClipLeavesGap(int clip, float effectScale) {
     return !ClipCoversFrame(clips[clip], ClipPixelAspect(clip), effectScale);
 }
 
+static bool ClipUsesPngAlpha(const Clip& c) {
+    if (c.mediaId < 0 || c.mediaId >= (int)media.size()) return false;
+    const MediaItem& m = media[c.mediaId];
+    if (m.type != "image" || IsSolidPath(m.path)) return false;
+    return PathIsPng(m.path);
+}
+
 static bool FrontLeavesGaps(int top, int partner, int plate, int drive, float t, int* bg, int& nb) {
     nb = 0;
     if (top < 0 || top >= (int)clips.size()) return false;
@@ -4607,6 +4642,7 @@ static bool FrontLeavesGaps(int top, int partner, int plate, int drive, float t,
         if (nb < 2) bg[nb++] = c;
     }
     if (nb == 0) return false;
+    if (ClipUsesPngAlpha(clips[top])) return true;
     float topLocal = t - clips[top].startTime;
     auto motionGap = [&](int idx) {
         if (idx < 0 || idx >= (int)clips.size() || clips[idx].anim < 0) return false;
@@ -8409,7 +8445,7 @@ static void DrawBackgroundClip(int clip, ImVec2 view0, ImVec2 view1) {
     recordFit = false;
     bool alpha = false;
     int mid = c.mediaId;
-    if (mid >= 0 && mid < (int)media.size()) alpha = SolidHasAlpha(media[mid].path);
+    if (mid >= 0 && mid < (int)media.size()) alpha = SolidHasAlpha(media[mid].path) || ClipUsesPngAlpha(c);
     float cover = OpacityAt(c, currentTime - c.startTime);
     float ox = c.gsX, oy = c.gsY, sc = c.gsScale, asp = c.gsAspect, rot = c.gsRot;
     PoseClip(c, currentTime, ox, oy, sc, asp, rot, cover);
@@ -15603,8 +15639,9 @@ int main(int argc, char* argv[]) {
                 float asp = pc ? pc->gsAspect : 1.0f;
                 float rot = pc ? pc->gsRot : 0.0f;
                 if (pc) PoseClip(*pc, currentTime, ox, oy, sc, asp, rot, cover);
+                bool png = pc && ClipUsesPngAlpha(*pc);
                 BlitVideo(view0, view1, player->texture, player->width, player->height, view0, view1,
-                          ox, oy, sc, asp, rot, false, cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f);
+                          ox, oy, sc, asp, rot, png, cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f);
             }
         } else if (player && player->hasFrame && player->texture) {
             const Clip* pc = nullptr;
@@ -15617,8 +15654,9 @@ int main(int argc, char* argv[]) {
             float asp = pc ? pc->gsAspect : 1.0f;
             float rot = pc ? pc->gsRot : 0.0f;
             if (pc) PoseClip(*pc, currentTime, ox, oy, sc, asp, rot, cover);
+            bool png = pc && ClipUsesPngAlpha(*pc);
             BlitVideo(view0, view1, player->texture, player->width, player->height, view0, view1,
-                      ox, oy, sc, asp, rot, false, cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f);
+                      ox, oy, sc, asp, rot, png, cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f);
         }
         activeGrade = nullptr;
         recordFit = false;
