@@ -146,6 +146,7 @@ struct Clip {
     int animOut = 1;
     float animZoom = 1.0f;
     float animSpin = 0.0f;
+    float animOpacity = 1.0f;
     ClipFx fx;
 };
 
@@ -201,6 +202,7 @@ struct TitleCard {
     int animOut = 1;
     float animZoom = 1.0f;
     float animSpin = 0.0f;
+    float animOpacity = 1.0f;
 };
 
 struct SubStyle {
@@ -2896,13 +2898,14 @@ struct Motion {
     float aspect = 1.0f;
 };
 
-static const int kAnimCount = 16;
+static const int kAnimCount = 18;
 
 static const char* AnimName(int kind) {
     static const char* names[] = {
         "Drop", "Slide", "Bounce", "Fade Move", "Spin Zoom",
         "Pop", "Swing", "Whip", "Rise", "Shrink",
-        "Flip", "Spiral", "Drift", "Punch", "Float", "Flicker"
+        "Flip", "Spiral", "Drift", "Punch", "Float", "Flicker",
+        "Zoom In", "Zoom Out"
     };
     if (kind >= 0 && kind < kAnimCount) return names[kind];
     return "Motion";
@@ -2928,6 +2931,7 @@ static void AnimDefaults(int kind, int& dir, float& speed, int& fadeOut, float& 
     else if (kind == 12) { speed = 0.7f; }
     else if (kind == 13) { fadeOut = 0; }
     else if (kind == 15) { speed = 3.0f; fadeOut = 0; }
+    else if (kind == 16 || kind == 17) { fadeOut = 0; }
 }
 
 static void MigrateAnimSliders(int kind, float& zoom, float& spin) {
@@ -2988,6 +2992,17 @@ static void IntroSpan(float local, float dur, float speed, int fadeOut, float& r
         if (o > 1.0f) o = 1.0f;
         alpha = 1.0f - o;
     }
+}
+
+static float SpanU(float local, float dur, float speed) {
+    if (dur < 0.05f) dur = 0.05f;
+    if (speed < 0.25f) speed = 0.25f;
+    if (speed > 3.0f) speed = 3.0f;
+    if (local < 0.0f) local = 0.0f;
+    float u = (local / dur) * speed;
+    if (u < 0.0f) u = 0.0f;
+    if (u > 1.0f) u = 1.0f;
+    return u;
 }
 
 static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, float spin, float local, float dur) {
@@ -3084,6 +3099,28 @@ static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, 
             }
         }
         m.alpha = blink * env;
+    } else if (kind == 16 || kind == 17) {
+        float u = SpanU(local, dur, speed);
+        float env = 1.0f;
+        if (fadeOut) {
+            float span = dur < 0.05f ? 0.05f : dur;
+            float outDur = span * 0.18f;
+            if (outDur < 0.12f) outDur = 0.12f;
+            if (outDur > span * 0.45f) outDur = span * 0.45f;
+            if (local > span - outDur) {
+                float o = (local - (span - outDur)) / outDur;
+                if (o < 0.0f) o = 0.0f;
+                if (o > 1.0f) o = 1.0f;
+                env = 1.0f - o;
+            }
+        }
+        if (kind == 16) {
+            m.scale = EaseOutCubic(u);
+        } else {
+            float s = u * u * (3.0f - 2.0f * u);
+            m.scale = 1.0f + 15.0f * s;
+        }
+        m.alpha = env;
     }
     if (kind != 2 && kind != 4 && kind != 5 && kind != 11) {
         float land = zoom;
@@ -3092,8 +3129,10 @@ static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, 
     }
     if (kind != 4 && kind != 11)
         m.rot += spin;
-    if (m.scale < 0.05f) m.scale = 0.05f;
-    if (m.scale > 4.0f) m.scale = 4.0f;
+    float sLo = kind == 16 ? 0.0f : 0.05f;
+    float sHi = kind == 17 ? 18.0f : 4.0f;
+    if (m.scale < sLo) m.scale = sLo;
+    if (m.scale > sHi) m.scale = sHi;
     if (m.aspect < 0.05f) m.aspect = 0.05f;
     if (m.aspect > 4.0f) m.aspect = 4.0f;
     if (m.alpha < 0.0f) m.alpha = 0.0f;
@@ -3110,8 +3149,14 @@ static void PoseClip(const Clip& c, float now, float& ox, float& oy, float& scal
     aspect *= m.aspect;
     rot += m.rot;
     cover *= m.alpha;
-    if (scale < 0.05f) scale = 0.05f;
-    if (scale > 4.0f) scale = 4.0f;
+    float op = c.animOpacity;
+    if (op < 0.0f) op = 0.0f;
+    if (op > 1.0f) op = 1.0f;
+    cover *= op;
+    float lo = c.anim == 16 ? 0.0f : 0.05f;
+    float hi = c.anim == 17 ? 18.0f : 4.0f;
+    if (scale < lo) scale = lo;
+    if (scale > hi) scale = hi;
     if (aspect < 0.05f) aspect = 0.05f;
     if (aspect > 4.0f) aspect = 4.0f;
     if (cover < 0.0f) cover = 0.0f;
@@ -3120,7 +3165,12 @@ static void PoseClip(const Clip& c, float now, float& ox, float& oy, float& scal
 
 static Motion TitleMotion(const TitleCard& card, float now) {
     if (card.anim < 0) return Motion();
-    return MotionAt(card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin, now - card.start, card.duration);
+    Motion m = MotionAt(card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin, now - card.start, card.duration);
+    float op = card.animOpacity;
+    if (op < 0.0f) op = 0.0f;
+    if (op > 1.0f) op = 1.0f;
+    m.alpha *= op;
+    return m;
 }
 
 static float SoftCover(float inset, float aa);
@@ -3176,13 +3226,19 @@ void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float 
         posed.gsX += m.ox;
         posed.gsY += m.oy;
         posed.gsScale *= m.scale;
-        if (posed.gsScale < 0.05f) posed.gsScale = 0.05f;
-        if (posed.gsScale > 4.0f) posed.gsScale = 4.0f;
+        float lo = posed.anim == 16 ? 0.0f : 0.05f;
+        float hi = posed.anim == 17 ? 18.0f : 4.0f;
+        if (posed.gsScale < lo) posed.gsScale = lo;
+        if (posed.gsScale > hi) posed.gsScale = hi;
         posed.gsAspect *= m.aspect;
         if (posed.gsAspect < 0.05f) posed.gsAspect = 0.05f;
         if (posed.gsAspect > 4.0f) posed.gsAspect = 4.0f;
         posed.gsRot += m.rot;
         cover *= m.alpha;
+        float op = posed.animOpacity;
+        if (op < 0.0f) op = 0.0f;
+        if (op > 1.0f) op = 1.0f;
+        cover *= op;
         place = &posed;
     }
     if (cover < 0.0f) cover = 0.0f;
@@ -3814,7 +3870,7 @@ static void ChromaKey(float r, float g, float b, float sim, float soft, float sp
 static void BlendChromaPlaced(uint8_t* dst, int dw, int dh, const uint8_t* src, int sw, int sh,
                               float sim, float soft, float spill, float ox, float oy, float scale, float opacity,
                               float aspect, float rotDeg, float shade = 0.0f, float shadePx = 0.0f) {
-    if (!dst || !src || sw < 1 || sh < 1 || scale < 0.05f || dw < 1 || dh < 1) return;
+    if (!dst || !src || sw < 1 || sh < 1 || scale <= 0.0f || dw < 1 || dh < 1) return;
     if (aspect < 0.05f) aspect = 0.05f;
     float cx = dw * 0.5f + ox * dw * 0.5f;
     float cy = dh * 0.5f + oy * dh * 0.5f;
@@ -7038,7 +7094,7 @@ static void PictureCorners(ImVec2 a, ImVec2 b, float ox, float oy, float scale, 
     float pw = std::max(1.0f, b.x - a.x);
     float ph = std::max(1.0f, b.y - a.y);
     if (aspect < 0.05f) aspect = 1.0f;
-    if (scale < 0.05f) scale = 0.05f;
+    if (scale < 0.0f) scale = 0.0f;
     float cx = (a.x + b.x) * 0.5f + ox * pw * 0.5f;
     float cy = (a.y + b.y) * 0.5f + oy * ph * 0.5f;
     float hw = pw * 0.5f * scale * aspect;
@@ -7503,7 +7559,7 @@ static void EnsureTransPlates() {
 #endif
 }
 
-static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, float& zoom, float& spin) {
+static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, float& zoom, float& spin, float& opacity) {
     if (kind < 0 || kind >= kAnimCount) {
         ImGui::TextDisabled("Pick a motion");
         for (int i = 0; i < kAnimCount; i++) {
@@ -7515,7 +7571,16 @@ static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, fl
         return;
     }
     ImGui::TextUnformatted(AnimName(kind));
-    if (kind != 15) {
+    if (kind == 15) {
+        ImGui::SliderFloat("Frequency", &speed, 0.5f, 8.0f, "%.1f /s");
+        if (speed < 0.5f) speed = 0.5f;
+        if (speed > 8.0f) speed = 8.0f;
+        ImGui::TextDisabled("Flashes per second.");
+    } else if (kind == 16 || kind == 17) {
+        ImGui::SliderFloat("Speed", &speed, 0.35f, 2.5f, "%.2f");
+        if (speed < 0.35f) speed = 0.35f;
+        if (speed > 2.5f) speed = 2.5f;
+    } else {
         ImGui::TextUnformatted("From");
         ImGui::RadioButton("Left", &dir, 0);
         ImGui::SameLine();
@@ -7527,11 +7592,6 @@ static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, fl
         ImGui::SliderFloat("Speed", &speed, 0.35f, 2.5f, "%.2f");
         if (speed < 0.35f) speed = 0.35f;
         if (speed > 2.5f) speed = 2.5f;
-    } else {
-        ImGui::SliderFloat("Frequency", &speed, 0.5f, 8.0f, "%.1f /s");
-        if (speed < 0.5f) speed = 0.5f;
-        if (speed > 8.0f) speed = 8.0f;
-        ImGui::TextDisabled("Flashes per second.");
     }
     bool out = fadeOut != 0;
     if (ImGui::Checkbox("Fade out", &out)) fadeOut = out ? 1 : 0;
@@ -7541,7 +7601,12 @@ static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, fl
     ImGui::SliderFloat("Spin", &spin, -360.0f, 360.0f, "%.0f");
     if (spin < -360.0f) spin = -360.0f;
     if (spin > 360.0f) spin = 360.0f;
-    ImGui::TextDisabled("Zoom is the size it keeps. Spin is the turn it keeps.");
+    ImGui::SliderFloat("Opacity", &opacity, 0.0f, 1.0f, "%.2f");
+    if (opacity < 0.0f) opacity = 0.0f;
+    if (opacity > 1.0f) opacity = 1.0f;
+    if (kind == 16) ImGui::TextDisabled("Grows from nothing to Zoom.");
+    else if (kind == 17) ImGui::TextDisabled("Starts at Zoom and grows until it leaves the frame.");
+    else ImGui::TextDisabled("Zoom is the size it keeps. Spin is the turn it keeps.");
     if (ImGui::Button("Clear motion")) kind = -1;
 }
 
@@ -8303,7 +8368,7 @@ static void DrawBackgroundClip(int clip, ImVec2 view0, ImVec2 view1) {
 
 void BlitKeyed(ImVec2 a, ImVec2 b, GLuint tex, float sim, float soft, float spill, float ox, float oy, float scale, float opacity, float aspect, float rot,
                float shade = 0.0f, float shadePx = 0.0f) {
-    if (!tex || b.x - a.x < 2 || b.y - a.y < 2 || scale < 0.05f) return;
+    if (!tex || b.x - a.x < 2 || b.y - a.y < 2 || scale <= 0.0f) return;
     ImVec2 q[4];
     PictureCorners(a, b, ox, oy, scale, aspect, rot, q);
     if (shade > 0.012f && shadePx > 0.4f && pglUseProgram) pglUseProgram(0);
@@ -11252,7 +11317,7 @@ bool SaveProject(const std::string& path) {
         fprintf(f, "G %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f\n",
                 c.gradeLight, c.gradeContrast, c.gradeWarm, c.gradeTint, c.gradeSat, c.gradeShadow, c.gradeGrain, c.gradeSharp);
         if (c.anim >= 0)
-            fprintf(f, "A %d %d %.3f %d %.3f %.3f 1\n", c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin);
+            fprintf(f, "A %d %d %.3f %d %.3f %.3f 1 %.3f\n", c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin, c.animOpacity);
     }
     for (const auto& b : bus) {
         fprintf(f, "B %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
@@ -11289,7 +11354,7 @@ bool SaveProject(const std::string& path) {
             card.fill[0], card.fill[1], card.fill[2], card.edge[0], card.edge[1], card.edge[2],
             card.edgeAmt, card.shade, card.face, card.scriptLine, a.c_str(), b.c_str(), card.typeScale);
         if (card.anim >= 0)
-            fprintf(f, "\t%d %d %.3f %d %.3f %.3f 1", card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin);
+            fprintf(f, "\t%d %d %.3f %d %.3f %.3f 1 %.3f", card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin, card.animOpacity);
         if (std::fabs(card.rot) > 0.05f)
             fprintf(f, "\tR%.2f", card.rot);
         if (std::fabs(card.shadeThick - 1.0f) > 0.02f)
@@ -11370,6 +11435,7 @@ static Clip ClipWithoutFx(const Clip& s) {
     d.animOut = s.animOut;
     d.animZoom = s.animZoom;
     d.animSpin = s.animSpin;
+    d.animOpacity = s.animOpacity;
     return d;
 }
 
@@ -11415,7 +11481,7 @@ static std::string EditSignature(const EditSnap& e) {
           << c.gsShade << '\t' << c.gsShadeSize << '\t'
           << c.gradeLight << '\t' << c.gradeContrast << '\t' << c.gradeWarm << '\t' << c.gradeTint << '\t'
           << c.gradeSat << '\t' << c.gradeShadow << '\t' << c.gradeGrain << '\t' << c.gradeSharp << '\t'
-          << c.anim << '\t' << c.animDir << '\t' << c.animSpeed << '\t' << c.animOut << '\t' << c.animZoom << '\t' << c.animSpin << '\t'
+          << c.anim << '\t' << c.animDir << '\t' << c.animSpeed << '\t' << c.animOut << '\t' << c.animZoom << '\t' << c.animSpin << '\t' << c.animOpacity << '\t'
           << c.eqOn << c.reverbOn << c.delayOn << '\t' << c.reverbTime << '\t' << c.delayTempo;
         for (float g : c.eqGain) o << '\t' << g;
         o << '\t' << c.volume.size();
@@ -11440,7 +11506,7 @@ static std::string EditSignature(const EditSnap& e) {
           << card.edge[0] << '\t' << card.edge[1] << '\t' << card.edge[2] << '\t'
           << card.edgeAmt << '\t' << card.shade << '\t' << card.face << '\t' << card.scriptLine << '\t'
           << card.typeScale << '\t' << card.rot << '\t' << card.shadeThick << '\t' << card.anim << '\t' << card.animDir << '\t' << card.animSpeed << '\t'
-          << card.animOut << '\t' << card.animZoom << '\t' << card.animSpin << '\n';
+          << card.animOut << '\t' << card.animZoom << '\t' << card.animSpin << '\t' << card.animOpacity << '\n';
     o << e.overlays.size() << '\n';
     for (const auto& fx : e.overlays) {
         o << fx.kind << '\t' << fx.start << '\t' << fx.duration << '\t' << fx.x << '\t' << fx.y << '\t'
@@ -11840,8 +11906,8 @@ bool LoadProject(const std::string& path) {
             }
         } else if (line[0] == 'A' && line[1] == ' ' && !clips.empty()) {
             int kind = -1, dir = 0, out = 1, modern = 0;
-            float speed = 1.0f, zoom = 1.0f, spin = 0.0f;
-            int n = sscanf(line, "A %d %d %f %d %f %f %d", &kind, &dir, &speed, &out, &zoom, &spin, &modern);
+            float speed = 1.0f, zoom = 1.0f, spin = 0.0f, opacity = 1.0f;
+            int n = sscanf(line, "A %d %d %f %d %f %f %d %f", &kind, &dir, &speed, &out, &zoom, &spin, &modern, &opacity);
             if (n >= 1) {
                 Clip& cl = clips.back();
                 if (kind < 0 || kind >= kAnimCount) cl.anim = -1;
@@ -11866,6 +11932,10 @@ bool LoadProject(const std::string& path) {
                     if (n < 7) MigrateAnimSliders(kind, zoom, spin);
                     cl.animZoom = zoom;
                     cl.animSpin = spin;
+                    if (n < 8) opacity = 1.0f;
+                    if (opacity < 0.0f) opacity = 0.0f;
+                    if (opacity > 1.0f) opacity = 1.0f;
+                    cl.animOpacity = opacity;
                 }
             }
         } else if (line[0] == 'K' && line[1] == ' ' && !clips.empty()) {
@@ -11982,8 +12052,8 @@ bool LoadProject(const std::string& path) {
                                 rotTxt = motion;
                             } else {
                                 int ak = -1, ad = 0, ao = 1, modern = 0;
-                                float aspd = 1.0f, az = 1.0f, ar = 0.0f;
-                                int got = sscanf(motion, "%d %d %f %d %f %f %d", &ak, &ad, &aspd, &ao, &az, &ar, &modern);
+                                float aspd = 1.0f, az = 1.0f, ar = 0.0f, aop = 1.0f;
+                                int got = sscanf(motion, "%d %d %f %d %f %f %d %f", &ak, &ad, &aspd, &ao, &az, &ar, &modern, &aop);
                                 if (got >= 1 && ak >= 0 && ak < kAnimCount) {
                                     card.anim = ak;
                                     if (ad < 0) ad = 0;
@@ -12005,6 +12075,10 @@ bool LoadProject(const std::string& path) {
                                     if (got < 7) MigrateAnimSliders(ak, az, ar);
                                     card.animZoom = az;
                                     card.animSpin = ar;
+                                    if (got < 8) aop = 1.0f;
+                                    if (aop < 0.0f) aop = 0.0f;
+                                    if (aop > 1.0f) aop = 1.0f;
+                                    card.animOpacity = aop;
                                 }
                                 const char* tab4 = strchr(motion, '\t');
                                 if (tab4 && tab4[1]) rotTxt = tab4 + 1;
@@ -15047,7 +15121,7 @@ int main(int argc, char* argv[]) {
                 if (ImGui::Checkbox("Script second line", &script)) card.scriptLine = script ? 1 : 0;
                 ImGui::Separator();
                 ImGui::TextUnformatted("Motion");
-                DrawMotionFields(card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin);
+                DrawMotionFields(card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin, card.animOpacity);
                 ImVec2 w0 = ImGui::GetWindowPos();
                 titlePanelRect = ImVec4(w0.x, w0.y, w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
                 titlePanelHolds = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
@@ -15064,7 +15138,7 @@ int main(int argc, char* argv[]) {
             if (ImGui::Begin("Animation", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
                 Clip& c = clips[animClip];
                 ImGui::TextDisabled("Video and stills. Drag a card, or pick one here.");
-                DrawMotionFields(c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin);
+                DrawMotionFields(c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin, c.animOpacity);
                 ImVec2 w0 = ImGui::GetWindowPos();
                 animPanelRect = ImVec4(w0.x, w0.y, w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
                 animPanelHolds = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
