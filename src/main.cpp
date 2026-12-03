@@ -5419,6 +5419,7 @@ struct TitleRecipe {
     float edgeAmt, shade;
     int rule, frame, ghost;
     int motif;
+    int look = 0;
 };
 
 static const TitleRecipe kTitleMore[] = {
@@ -5482,6 +5483,15 @@ static const TitleRecipe kTitleMore[] = {
     {"Nova", "NOVA", "", 0.50f, 0.44f, 3.4f, 0.100f, 0.024f, 0.06f, 0, 0, 0, 3, 0, 1.00f, 0.92f, 0.72f, 1.00f, 0.55f, 0.15f, 0.010f, 0.55f, 0, 0, 0, 11},
     {"Circuit", "NODE", "X", 0.50f, 0.48f, 3.4f, 0.050f, 0.022f, 0.18f, 0, 0, 0, 1, 0, 0.55f, 1.00f, 0.78f, 0.15f, 0.55f, 0.40f, 0.000f, 0.24f, 0, 1, 0, 1},
     {"Aurora", "AURORA", "", 0.50f, 0.46f, 4.0f, 0.070f, 0.024f, 0.22f, 0, 0, 0, 1, 0, 0.75f, 0.95f, 1.00f, 0.65f, 0.35f, 1.00f, 0.000f, 0.62f, 0, 0, 0, 5},
+    {"Stacked", "Styles", "", 0.50f, 0.46f, 3.5f, 0.110f, 0.030f, 0.00f, 0, 0, 0, 2, 0, 0.98f, 0.97f, 0.94f, 0.06f, 0.06f, 0.07f, 0.000f, 0.92f, 0, 0, 0, 0, 1},
+    {"Plaque", "Style", "", 0.50f, 0.48f, 3.5f, 0.105f, 0.030f, 0.00f, 0, 0, 0, 2, 0, 0.06f, 0.10f, 0.32f, 0.95f, 0.74f, 0.16f, 0.000f, 0.90f, 0, 0, 0, 0, 2},
+    {"Retro", "Retro", "TITLES", 0.50f, 0.46f, 3.6f, 0.096f, 0.034f, 0.02f, 0, 0, 0, 2, 0, 0.98f, 0.90f, 0.62f, 0.72f, 0.36f, 0.12f, 0.000f, 0.88f, 0, 0, 0, 0, 3},
+    {"Joy", "Joy", "Time", 0.50f, 0.46f, 3.2f, 0.078f, 0.092f, 0.00f, 0, 0, 0, 8, 0, 0.55f, 0.78f, 0.90f, 0.12f, 0.28f, 0.36f, 0.000f, 0.85f, 0, 0, 0, 0, 4},
+    {"Cute", "CUTE", "", 0.50f, 0.48f, 3.0f, 0.120f, 0.030f, 0.00f, 0, 0, 0, 12, 0, 1.00f, 0.55f, 0.08f, 0.16f, 0.04f, 0.24f, 0.000f, 0.70f, 0, 0, 0, 0, 5},
+    {"Whisper", "Vintage", "WHISPERS", 0.50f, 0.44f, 3.6f, 0.072f, 0.058f, 0.00f, 0, 0, 0, 2, 0, 0.96f, 0.96f, 0.96f, 0.20f, 0.20f, 0.22f, 0.000f, 0.86f, 0, 0, 0, 0, 6},
+    {"Metal", "vintage", "FILMS", 0.50f, 0.44f, 3.6f, 0.090f, 0.050f, 0.00f, 0, 0, 0, 2, 0, 0.93f, 0.93f, 0.95f, 0.35f, 0.35f, 0.38f, 0.000f, 0.90f, 0, 0, 0, 0, 7},
+    {"Span", "SPAN", "", 0.50f, 0.48f, 3.5f, 0.052f, 0.024f, 0.58f, 0, 0, 0, 10, 0, 0.94f, 0.96f, 1.00f, 0.70f, 0.86f, 1.00f, 0.000f, 0.00f, 0, 0, 0, 0, 8},
+    {"SciFi", "MOTION", "SCI-FI", 0.50f, 0.48f, 3.6f, 0.050f, 0.024f, 0.18f, 0, 0, 1, 11, 0, 0.82f, 0.94f, 1.00f, 0.28f, 0.72f, 1.00f, 0.000f, 0.40f, 3, 0, 0, 0, 9},
 };
 
 static const int kTitleKinds = 8 + (int)(sizeof(kTitleMore) / sizeof(kTitleMore[0]));
@@ -5577,6 +5587,7 @@ struct TitlePlace {
     int frame = 0;
     int ghost = 0;
     int motif = 0;
+    int look = 0;
 };
 
 static TitlePlace TitlePlaceOf(int kind, float frameH) {
@@ -5596,6 +5607,7 @@ static TitlePlace TitlePlaceOf(int kind, float frameH) {
         p.frame = r.frame;
         p.ghost = r.ghost;
         p.motif = r.motif;
+        p.look = r.look;
     }
     switch (kind) {
     case 1: p.size = frameH * 0.062f; p.track = 0.045f; break;
@@ -5926,11 +5938,104 @@ static unsigned char UnitByte(float v) {
     return (unsigned char)std::lround(v * 255.0f);
 }
 
+struct InkStep {
+    float ox, oy, grow, r, g, b, a;
+};
+
+static int TitleLookSteps(int look, float shade, const float* fill, const float* edge, InkStep* o, int cap) {
+    int n = 0;
+    float fr = fill ? fill[0] : 1.0f, fg = fill ? fill[1] : 1.0f, fb = fill ? fill[2] : 1.0f;
+    float er = edge ? edge[0] : 0.0f, eg = edge ? edge[1] : 0.0f, eb = edge ? edge[2] : 0.0f;
+    if (shade < 0.0f) shade = 0.0f;
+    if (shade > 1.0f) shade = 1.0f;
+    auto add = [&](float ox, float oy, float grow, float r, float g, float b, float a) {
+        if (n >= cap || a < 0.012f) return;
+        o[n].ox = ox; o[n].oy = oy; o[n].grow = grow;
+        o[n].r = r; o[n].g = g; o[n].b = b; o[n].a = a;
+        n++;
+    };
+    if (look == 1) {
+        for (int i = 6; i >= 1; --i) add(-0.010f * i, 0.015f * i, 0.010f, 0.05f, 0.05f, 0.06f, shade);
+        add(0, 0, 0.052f, 1, 1, 1, 1);
+        add(0, 0, 0.024f, 0.07f, 0.07f, 0.08f, 1);
+        add(0, 0, 0, fr, fg, fb, 1);
+    } else if (look == 2) {
+        for (int i = 6; i >= 1; --i) {
+            float u = (float)i / 6.0f;
+            add(0.016f * i, 0.012f * i, 0.004f, 0.55f + 0.35f * u, 0.16f + 0.28f * (1.0f - u), 0.10f, shade);
+        }
+        add(0, 0, 0.032f, er, eg, eb, 1);
+        add(0, 0, 0.012f, 1.0f, 0.84f, 0.28f, 1);
+        add(0, 0, 0, fr, fg, fb, 1);
+    } else if (look == 3) {
+        for (int i = 5; i >= 1; --i) add(0.008f * i, 0.018f * i, 0.008f, 0.62f, 0.28f, 0.10f, shade);
+        add(0, 0, 0.020f, 0.48f, 0.22f, 0.08f, 1);
+        add(0, 0, 0, fr, fg, fb, 1);
+    } else if (look == 4) {
+        add(0.055f, 0.072f, 0.016f, er * 0.65f, eg * 0.65f, eb * 0.65f, shade);
+        add(0, 0, 0.058f, er, eg, eb, 1);
+        add(0, 0, 0, fr, fg, fb, 1);
+    } else if (look == 5) {
+        add(0.028f, 0.046f, 0.010f, 0.12f, 0.04f, 0.16f, shade);
+        add(0, 0, 0.072f, 0.16f, 0.04f, 0.26f, 1);
+        add(0, 0, 0.034f, 1, 1, 1, 1);
+        add(0, 0, 0, fr, fg, fb, 1);
+    } else if (look == 6) {
+        for (int i = 9; i >= 1; --i) add(0.020f * i, 0.015f * i, 0.002f, 0.16f, 0.16f, 0.18f, shade * 0.92f);
+        add(0, 0, 0, fr, fg, fb, 1);
+    } else if (look == 7) {
+        for (int i = 8; i >= 1; --i) {
+            float c = 0.22f + 0.50f * (1.0f - (float)i / 8.0f);
+            add(0.013f * i, 0.011f * i, 0.003f, c, c, c + 0.02f, shade);
+        }
+        add(0, 0, 0.012f, 0.32f, 0.32f, 0.36f, 1);
+        add(0, 0, 0, fr, fg, fb, 1);
+    } else if (look == 8) {
+        add(0, 0, 0, fr, fg, fb, 1);
+    } else if (look == 9) {
+        add(0, 0, 0.090f, er, eg, eb, 0.22f);
+        add(0, 0, 0.052f, er, eg, eb, 0.48f);
+        add(0, 0, 0.026f, er, eg, eb, 0.90f);
+        add(0, 0, 0, fr, fg, fb, 1);
+    }
+    return n;
+}
+
+static void TitleFlareCpu(uint8_t* canvas, int cw, int ch, int face, float size, float x, float y, const std::string& text, float track, float fade) {
+    float w = TitleWidth(face, size, text, track);
+    if (w < 2.0f) return;
+    float x0 = x - size * 0.45f;
+    float x1 = x + w + size * 0.70f;
+    float mid = y + size * 0.58f;
+    float halo = size * 0.10f;
+    if (halo < 2.0f) halo = 2.0f;
+    int ix0 = (int)std::floor(x0);
+    int ix1 = (int)std::ceil(x1);
+    int iy0 = (int)std::floor(mid - halo);
+    int iy1 = (int)std::ceil(mid + halo);
+    for (int yy = iy0; yy < iy1; yy++) {
+        if (yy < 0 || yy >= ch) continue;
+        float dy = std::fabs((float)yy + 0.5f - mid) / halo;
+        float a = (1.0f - dy);
+        if (a < 0.0f) continue;
+        a = a * a * fade;
+        unsigned char cr = 210, cg = 232, cb = 255;
+        if (dy < 0.18f) { cr = 255; cg = 255; cb = 255; a = fade; }
+        for (int xx = ix0; xx < ix1; xx++) {
+            if (xx < 0 || xx >= cw) continue;
+            float u = ((float)xx - x0) / std::max(1.0f, x1 - x0);
+            float edge = std::min(u, 1.0f - u);
+            float fall = edge < 0.12f ? edge / 0.12f : 1.0f;
+            BlendPixel(canvas + ((size_t)yy * (size_t)cw + (size_t)xx) * 4, cr, cg, cb, a * fall * 0.85f);
+        }
+    }
+}
+
 static void TitlePaintCpu(uint8_t* canvas, int cw, int ch, int face, float size, float x, float y,
                           const std::string& text, float track,
                           const float fill[3], const float edge[3], float edgeAmt, float shade,
                           float fade = 1.0f, float pivotX = 0.0f, float pivotY = 0.0f, float rad = 0.0f,
-                          float shadeThick = 1.0f) {
+                          float shadeThick = 1.0f, int look = 0) {
     if (!canvas || text.empty() || size < 2.0f) return;
     if (shade < 0.0f) shade = 0.0f;
     if (shade > 1.0f) shade = 1.0f;
@@ -5939,6 +6044,21 @@ static void TitlePaintCpu(uint8_t* canvas, int cw, int ch, int face, float size,
     if (fade < 0.004f) return;
     if (edgeAmt < 0.0f) edgeAmt = 0.0f;
     if (edgeAmt > 0.08f) edgeAmt = 0.08f;
+    if (look > 0) {
+        float thick = shadeThick;
+        if (thick < 0.0f) thick = 0.0f;
+        if (thick > 4.0f) thick = 4.0f;
+        if (thick < 0.25f) thick = 0.25f;
+        InkStep steps[24];
+        int n = TitleLookSteps(look, shade, fill, edge, steps, 24);
+        for (int i = 0; i < n; i++) {
+            const InkStep& s = steps[i];
+            TitleBlit(canvas, cw, ch, face, size, x + s.ox * size * thick, y + s.oy * size * thick, text, track,
+                      s.grow * size * thick, UnitByte(s.r), UnitByte(s.g), UnitByte(s.b), s.a * fade, pivotX, pivotY, rad);
+        }
+        if (look == 8) TitleFlareCpu(canvas, cw, ch, face, size, x, y, text, track, fade);
+        return;
+    }
     TitleShell sh = TitleShellOf(size, edgeAmt, shadeThick);
     if (shade > 0.02f) {
         TitleBlit(canvas, cw, ch, face, size, x, y + sh.shadeY, text, track, sh.shadeGrow, 0, 0, 0, shade * 0.22f * fade, pivotX, pivotY, rad);
@@ -6183,6 +6303,8 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
         std::string main = HasHebrew(card.text) ? ReverseUtf8(card.text) : card.text;
         std::string under = HasHebrew(card.sub) ? ReverseUtf8(card.sub) : card.sub;
         int subFace = (card.scriptLine && titleScript) ? 2 : card.face;
+        if (place.look == 3) subFace = 5;
+        else if (place.look == 6 || place.look == 7) subFace = 3;
         float subSize = place.subSize * (subFace == 2 ? 1.22f : 1.0f);
         float lineH = place.size * 1.12f;
         float subH = subSize * (subFace == 2 ? 1.28f : 1.12f);
@@ -6221,22 +6343,24 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
         float markY1 = y + block - place.size * 0.02f;
         if (place.rule || place.frame || place.motif)
             TitleMarksCpu(canvas, cw, ch, markX0, markY0, markX1, markY1, place.size * 0.035f, place.rule, place.frame, place.motif, card.fill, card.edge, mv.alpha, ax, ay, layRad);
-        auto one = [&](const std::string& s, int face, float sz, float yy, float track) {
+        auto one = [&](const std::string& s, int face, float sz, float yy, float track, bool second) {
             if (s.empty()) return;
             float w = TitleWidth(face, sz, s, track);
             float x = place.align == 1 ? left : ax - w * 0.5f;
+            float inkFill[3] = {card.fill[0], card.fill[1], card.fill[2]};
+            if (place.look == 4 && second) { inkFill[0] = 0.91f; inkFill[1] = 0.34f; inkFill[2] = 0.28f; }
             if (place.ghost)
                 TitlePaintCpu(canvas, cw, ch, face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f, mv.alpha, ax, ay, rad);
-            TitlePaintCpu(canvas, cw, ch, face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade, mv.alpha, ax, ay, rad, card.shadeThick);
+            TitlePaintCpu(canvas, cw, ch, face, sz, x, yy, s, track, inkFill, card.edge, card.edgeAmt, card.shade, mv.alpha, ax, ay, rad, card.shadeThick, place.look);
         };
         if (place.subAbove) {
-            one(under, subFace, subSize, y, 0.0f);
+            one(under, subFace, subSize, y, 0.0f, true);
             if (!under.empty()) y += subH;
-            one(main, card.face, place.size, y, place.track);
+            one(main, card.face, place.size, y, place.track, false);
         } else {
-            one(main, card.face, place.size, y, place.track);
+            one(main, card.face, place.size, y, place.track, false);
             if (!main.empty()) y += lineH;
-            one(under, subFace, subSize, y, 0.0f);
+            one(under, subFace, subSize, y, 0.0f, true);
         }
     }
 }
@@ -7745,6 +7869,7 @@ static void DrawTitleCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
         int br = (int)(r.fr * 28.0f + 8.0f);
         int bgc = (int)(r.fg * 28.0f + 8.0f);
         int bb = (int)(r.fb * 32.0f + 10.0f);
+        if (r.look == 7 || r.look == 8 || r.look == 9) { br = 14; bgc = 16; bb = 22; }
         dl->AddRectFilled(p0, p1, IM_COL32(br, bgc, bb, 255), 2.0f);
         dl->PushClipRect(p0, p1, true);
         float w = p1.x - p0.x;
@@ -7776,6 +7901,8 @@ static void DrawTitleCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
             dl->AddRectFilled(ImVec2(mx0, my0), ImVec2(mx1, my1), IM_COL32(er, eg, eb, a), r.motif == 5 ? 5.0f : 0.0f);
             if (r.motif == 10) dl->AddRect(ImVec2(mx0, my0), ImVec2(mx1, my1), ink, 0.0f, 0, 1.0f);
         }
+        if (r.look)
+            dl->AddText(font, big, ImVec2(x + 3.0f, y + 3.0f), IM_COL32(er, eg, eb, 220), r.text);
         if (r.ghost)
             dl->AddText(font, big, ImVec2(x - 2.0f, y), IM_COL32(er, eg, eb, 200), r.text);
         dl->AddText(font, big, ImVec2(x + 1.0f, y + 1.0f), IM_COL32(0, 0, 0, 90), r.text);
@@ -8562,9 +8689,27 @@ static void DrawTitleRunGL(int face, float size, float x, float y, const std::st
     }
 }
 
+static void TitleFlareGL(int face, float size, float x, float y, const std::string& text, float track, float fade) {
+    float w = TitleWidth(face, size, text, track);
+    if (w < 2.0f) return;
+    float x0 = x - size * 0.45f;
+    float x1 = x + w + size * 0.70f;
+    float mid = y + size * 0.58f;
+    float halo = std::max(2.0f, size * 0.10f);
+    glDisable(GL_TEXTURE_2D);
+    glBegin(GL_QUADS);
+    glColor4f(0.55f, 0.78f, 1.0f, 0.28f * fade);
+    glVertex2f(x0, mid - halo); glVertex2f(x1, mid - halo); glVertex2f(x1, mid + halo); glVertex2f(x0, mid + halo);
+    glColor4f(1.0f, 1.0f, 1.0f, 0.90f * fade);
+    float core = std::max(1.0f, size * 0.018f);
+    glVertex2f(x0, mid - core); glVertex2f(x1, mid - core); glVertex2f(x1, mid + core); glVertex2f(x0, mid + core);
+    glEnd();
+    glEnable(GL_TEXTURE_2D);
+}
+
 static void TitlePaintGL(int face, float size, float x, float y, const std::string& text, float track,
                          const float fill[3], const float edge[3], float edgeAmt, float shade, float fade = 1.0f,
-                         float shadeThick = 1.0f) {
+                         float shadeThick = 1.0f, int look = 0) {
     if (text.empty() || size < 2.0f) return;
     if (shade < 0.0f) shade = 0.0f;
     if (shade > 1.0f) shade = 1.0f;
@@ -8573,6 +8718,26 @@ static void TitlePaintGL(int face, float size, float x, float y, const std::stri
     if (fade < 0.004f) return;
     if (edgeAmt < 0.0f) edgeAmt = 0.0f;
     if (edgeAmt > 0.08f) edgeAmt = 0.08f;
+    if (look > 0) {
+        float thick = shadeThick;
+        if (thick < 0.0f) thick = 0.0f;
+        if (thick > 4.0f) thick = 4.0f;
+        if (thick < 0.25f) thick = 0.25f;
+        InkStep steps[24];
+        int n = TitleLookSteps(look, shade, fill, edge, steps, 24);
+        for (int i = 0; i < n; i++) {
+            const InkStep& s = steps[i];
+            glColor4f(s.r, s.g, s.b, s.a * fade);
+            glBegin(GL_QUADS);
+            DrawTitleRunGL(face, size, x + s.ox * size * thick, y + s.oy * size * thick, text, track, s.grow * size * thick);
+            glEnd();
+        }
+        if (look == 8) {
+            TitleFlareGL(face, size, x, y, text, track, fade);
+            glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)ImGui::GetIO().Fonts->TexID);
+        }
+        return;
+    }
     TitleShell sh = TitleShellOf(size, edgeAmt, shadeThick);
     if (shade > 0.02f) {
         glColor4f(0.0f, 0.0f, 0.0f, shade * 0.22f * fade);
@@ -8909,6 +9074,8 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
         std::string main = HasHebrew(card.text) ? ReverseUtf8(card.text) : card.text;
         std::string under = HasHebrew(card.sub) ? ReverseUtf8(card.sub) : card.sub;
         int subFace = (card.scriptLine && titleScript) ? 2 : card.face;
+        if (place.look == 3) subFace = 5;
+        else if (place.look == 6 || place.look == 7) subFace = 3;
         float subSize = place.subSize * (subFace == 2 ? 1.22f : 1.0f);
         float lineH = place.size * 1.12f;
         float subH = subSize * (subFace == 2 ? 1.28f : 1.12f);
@@ -8968,7 +9135,7 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
             glEnable(GL_TEXTURE_2D);
             glBindTexture(GL_TEXTURE_2D, (GLuint)(intptr_t)io.Fonts->TexID);
         }
-        auto one = [&](const std::string& s, int face, float sz, float yy, float track) {
+        auto one = [&](const std::string& s, int face, float sz, float yy, float track, bool second) {
             if (s.empty()) return;
             float w = TitleWidth(face, sz, s, track);
             float x = place.align == 1 ? left : ax - w * 0.5f;
@@ -8979,20 +9146,22 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
                 glRotatef(mv.rot, 0.0f, 0.0f, 1.0f);
                 glTranslatef(-ax, -ay, 0.0f);
             }
+            float inkFill[3] = {card.fill[0], card.fill[1], card.fill[2]};
+            if (place.look == 4 && second) { inkFill[0] = 0.91f; inkFill[1] = 0.34f; inkFill[2] = 0.28f; }
             if (place.ghost)
                 TitlePaintGL(face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f, mv.alpha);
-            TitlePaintGL(face, sz, x, yy, s, track, card.fill, card.edge, card.edgeAmt, card.shade, mv.alpha, card.shadeThick);
+            TitlePaintGL(face, sz, x, yy, s, track, inkFill, card.edge, card.edgeAmt, card.shade, mv.alpha, card.shadeThick, place.look);
             if (spin) glPopMatrix();
         };
         float top = y;
         if (place.subAbove) {
-            one(under, subFace, subSize, y, 0.0f);
+            one(under, subFace, subSize, y, 0.0f, true);
             if (!under.empty()) y += subH;
-            one(main, card.face, place.size, y, place.track);
+            one(main, card.face, place.size, y, place.track, false);
         } else {
-            one(main, card.face, place.size, y, place.track);
+            one(main, card.face, place.size, y, place.track, false);
             if (!main.empty()) y += lineH;
-            one(under, subFace, subSize, y, 0.0f);
+            one(under, subFace, subSize, y, 0.0f, true);
         }
         if (i == selectedTitle) {
             float x0 = left - 8.0f;
