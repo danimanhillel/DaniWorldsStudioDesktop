@@ -2931,7 +2931,7 @@ struct Motion {
     float aspect = 1.0f;
 };
 
-static const int kAnimCount = 26;
+static const int kAnimCount = 31;
 
 static const char* AnimName(int kind) {
     static const char* names[] = {
@@ -2939,7 +2939,8 @@ static const char* AnimName(int kind) {
         "Pop", "Swing", "Whip", "Rise", "Shrink",
         "Flip", "Spiral", "Drift", "Punch", "Float", "Flicker",
         "Zoom In", "Zoom Out", "Zoom In+",
-        "Spark", "Gather", "Type", "Cascade", "Tumble", "Rain", "Split"
+        "Spark", "Gather", "Type", "Cascade", "Tumble", "Rain", "Split",
+        "Burst", "Wave", "Hinge", "Scramble", "Sides"
     };
     if (kind >= 0 && kind < kAnimCount) return names[kind];
     return "Motion";
@@ -3223,8 +3224,25 @@ static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, 
             float b = EaseOutBack(SpanU(local, dur, speed));
             m.oy = (1.0f - b) * -0.85f * travel;
             m.alpha = env;
-        } else {
+        } else if (kind == 25) {
             m.scale = 0.25f + 0.75f * u;
+            m.alpha = u * env;
+        } else if (kind == 26) {
+            float b = EaseOutBack(SpanU(local, dur, speed));
+            if (b < 0.0f) b = 0.0f;
+            m.scale = b;
+            m.alpha = env;
+        } else if (kind == 27) {
+            m.oy = std::sin(u * 9.424777f) * (1.0f - u) * 0.40f * travel;
+            m.alpha = env;
+        } else if (kind == 28) {
+            m.aspect = u;
+            m.alpha = (u > 0.05f ? 1.0f : 0.0f) * env;
+        } else if (kind == 29) {
+            m.ox = (1.0f - u) * 0.62f * travel;
+            m.alpha = env;
+        } else {
+            m.ox = (1.0f - u) * -0.80f * travel;
             m.alpha = u * env;
         }
     }
@@ -3235,11 +3253,12 @@ static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, 
     }
     if (kind < 19 && kind != 4 && kind != 11)
         m.rot += spin;
-    float sLo = (kind == 16 || kind == 18 || kind == 23) ? 0.0f : 0.05f;
+    float sLo = (kind == 16 || kind == 18 || kind == 23 || kind == 26) ? 0.0f : 0.05f;
     float sHi = kind == 17 ? 18.0f : 4.0f;
     if (m.scale < sLo) m.scale = sLo;
     if (m.scale > sHi) m.scale = sHi;
-    if (m.aspect < 0.05f) m.aspect = 0.05f;
+    float aLo = kind == 28 ? 0.0f : 0.05f;
+    if (m.aspect < aLo) m.aspect = aLo;
     if (m.aspect > 4.0f) m.aspect = 4.0f;
     if (m.alpha < 0.0f) m.alpha = 0.0f;
     if (m.alpha > 1.0f) m.alpha = 1.0f;
@@ -3259,11 +3278,11 @@ static void PoseClip(const Clip& c, float now, float& ox, float& oy, float& scal
     if (op < 0.0f) op = 0.0f;
     if (op > 1.0f) op = 1.0f;
     cover *= op;
-    float lo = (c.anim == 16 || c.anim == 18 || c.anim == 23) ? 0.0f : 0.05f;
+    float lo = (c.anim == 16 || c.anim == 18 || c.anim == 23 || c.anim == 26) ? 0.0f : 0.05f;
     float hi = c.anim == 17 ? 18.0f : 4.0f;
     if (scale < lo) scale = lo;
     if (scale > hi) scale = hi;
-    if (aspect < 0.05f) aspect = 0.05f;
+    if (aspect < (c.anim == 28 ? 0.0f : 0.05f)) aspect = c.anim == 28 ? 0.0f : 0.05f;
     if (aspect > 4.0f) aspect = 4.0f;
     if (cover < 0.0f) cover = 0.0f;
     if (cover > 1.0f) cover = 1.0f;
@@ -5954,6 +5973,7 @@ struct LetterMove {
     float ox = 0.0f;
     float oy = 0.0f;
     float scale = 1.0f;
+    float aspect = 1.0f;
     float rot = 0.0f;
     float alpha = 1.0f;
 };
@@ -6003,7 +6023,7 @@ static LetterMove LetterAt(const LetterAnim& a, int index, int count, float xInL
     float travel = a.zoom;
     if (travel < 0.2f) travel = 0.2f;
     if (travel > 2.5f) travel = 2.5f;
-    bool scattered = (a.kind == 19 || a.kind == 20 || a.kind == 24);
+    bool scattered = (a.kind == 19 || a.kind == 20 || a.kind == 24 || a.kind == 26 || a.kind == 29);
     float order = scattered ? h : (count < 2 ? 0.0f : (float)index / (float)(count - 1));
     float delay = order * intro * 0.62f;
     float len = intro * 0.38f;
@@ -6053,12 +6073,31 @@ static LetterMove LetterAt(const LetterAnim& a, int index, int count, float xInL
         g.oy = -size * (2.2f + h2 * 2.4f) * travel * (1.0f - b);
         g.alpha = u < 0.03f ? 0.0f : 1.0f;
         g.rot = (h - 0.5f) * a.spin * (1.0f - e);
-    } else {
+    } else if (a.kind == 25) {
         float from = a.lineW * 0.5f - xInLine;
         g.ox = from * (1.0f - e);
         g.scale = 0.72f + 0.28f * e;
         g.alpha = 0.15f + 0.85f * e;
         g.rot = (h - 0.5f) * a.spin * (1.0f - e);
+    } else if (a.kind == 26) {
+        float b = EaseOutBack(u);
+        if (b < 0.0f) b = 0.0f;
+        g.scale = b;
+        g.alpha = u < 0.04f ? 0.0f : 1.0f;
+    } else if (a.kind == 27) {
+        float wobble = std::sin((1.0f - e) * 9.424777f + (float)index * 0.85f);
+        g.oy = wobble * size * 0.72f * travel * (1.0f - e);
+        g.alpha = 0.15f + 0.85f * e;
+    } else if (a.kind == 28) {
+        g.aspect = e;
+        g.alpha = e < 0.06f ? 0.0f : 1.0f;
+    } else if (a.kind == 29) {
+        g.ox = (h * a.lineW - xInLine) * (1.0f - e);
+        g.alpha = 0.25f + 0.75f * e;
+    } else if (a.kind == 30) {
+        float side = (index & 1) ? 1.0f : -1.0f;
+        g.ox = side * size * (3.6f + h2 * 2.2f) * travel * (1.0f - e);
+        g.alpha = e;
     }
     if (g.scale < 0.0f) g.scale = 0.0f;
     if (g.alpha < 0.0f) g.alpha = 0.0f;
@@ -6180,7 +6219,7 @@ static void TitleBlit(uint8_t* canvas, int cw, int ch, int face, float size, flo
             a *= lm.alpha;
             float rcx = (x0 + x1) * 0.5f + lm.ox;
             float rcy = (y0 + y1) * 0.5f + lm.oy;
-            float hw = (x1 - x0) * 0.5f * lm.scale;
+            float hw = (x1 - x0) * 0.5f * lm.scale * lm.aspect;
             float hh = (y1 - y0) * 0.5f * lm.scale;
             x0 = rcx - hw; y0 = rcy - hh; x1 = rcx + hw; y1 = rcy + hh;
             lrad = lm.rot * 0.01745329252f;
@@ -8107,6 +8146,11 @@ static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, fl
     else if (kind == 23) ImGui::TextDisabled("Each letter turns into place. Spin is how far it turns.");
     else if (kind == 24) ImGui::TextDisabled("Letters drop in from above, each from its own height.");
     else if (kind == 25) ImGui::TextDisabled("Letters slide out from the middle into the word.");
+    else if (kind == 26) ImGui::TextDisabled("Each letter pops up past its size, then settles.");
+    else if (kind == 27) ImGui::TextDisabled("A wave runs through the letters and then rests.");
+    else if (kind == 28) ImGui::TextDisabled("Each letter flips open from a thin edge.");
+    else if (kind == 29) ImGui::TextDisabled("Letters start in the wrong places and slide home.");
+    else if (kind == 30) ImGui::TextDisabled("Letters come in from the left and the right, taking turns.");
     else ImGui::TextDisabled("Zoom is the size it keeps. Spin is the turn it keeps.");
     if (ImGui::Button("Clear motion")) kind = -1;
 }
@@ -8116,38 +8160,50 @@ static void DrawAnimCard(ImDrawList* dl, ImVec2 p0, ImVec2 p1, int kind) {
     float w = p1.x - p0.x;
     float h = p1.y - p0.y;
     if (w < 4.0f || h < 4.0f) return;
-    dl->AddRectFilled(p0, p1, IM_COL32(12, 12, 16, 255), 2.0f);
-    dl->AddRect(p0, p1, IM_COL32(70, 74, 86, 255), 2.0f);
+    bool letters = kind >= 19;
+    dl->AddRectFilled(p0, p1, letters ? IM_COL32(8, 26, 30, 255) : IM_COL32(12, 12, 16, 255), 2.0f);
+    dl->AddRect(p0, p1, letters ? IM_COL32(78, 176, 184, 255) : IM_COL32(70, 74, 86, 255), 2.0f);
     float t = std::fmod((float)ImGui::GetTime(), 2.6f) / 2.6f;
     if (t < 0.0f) t += 1.0f;
     int dir = 0, fadeOut = 1, fadeIn = 1;
     float speed = 1.0f, zoom = 1.0f, spin = 0.0f, zoom0 = 0.0f;
     AnimDefaults(kind, dir, speed, fadeOut, zoom, spin, zoom0, fadeIn);
-    Motion m = MotionAt(kind, dir, speed, fadeOut, zoom, spin, t * 2.6f, 2.6f, zoom0, fadeIn);
-    float bw = w * 0.34f * m.scale;
-    float bh = h * 0.42f * m.scale * m.aspect;
-    float cx = (p0.x + p1.x) * 0.5f + m.ox * w * 0.28f;
-    float cy = (p0.y + p1.y) * 0.5f + m.oy * h * 0.28f;
-    float rad = m.rot * 0.01745329252f;
-    float cs = std::cos(rad), sn = std::sin(rad);
-    float hx = bw * 0.5f, hy = bh * 0.5f;
-    ImVec2 q[4];
-    float xs[4] = {-hx, hx, hx, -hx};
-    float ys[4] = {-hy, -hy, hy, hy};
-    for (int i = 0; i < 4; i++) {
-        q[i].x = cx + xs[i] * cs - ys[i] * sn;
-        q[i].y = cy + xs[i] * sn + ys[i] * cs;
-    }
-    int al = (int)(m.alpha * 255.0f);
-    if (al < 0) al = 0;
-    if (al > 255) al = 255;
+    int bars = letters ? 4 : 1;
     dl->PushClipRect(p0, p1, true);
-    dl->AddTriangleFilled(q[0], q[1], q[2], IM_COL32(214, 176, 96, al));
-    dl->AddTriangleFilled(q[0], q[2], q[3], IM_COL32(214, 176, 96, al));
-    dl->AddLine(q[0], q[1], IM_COL32(255, 236, 196, al), 1.4f);
-    dl->AddLine(q[1], q[2], IM_COL32(255, 236, 196, al), 1.4f);
-    dl->AddLine(q[2], q[3], IM_COL32(255, 236, 196, al), 1.4f);
-    dl->AddLine(q[3], q[0], IM_COL32(255, 236, 196, al), 1.4f);
+    for (int b = 0; b < bars; b++) {
+        float phase = t;
+        if (letters) {
+            phase = t + b * 0.14f;
+            if (phase > 1.0f) phase -= 1.0f;
+        }
+        Motion m = MotionAt(kind, dir, speed, fadeOut, zoom, spin, phase * 2.6f, 2.6f, zoom0, fadeIn);
+        float bw = (letters ? w * 0.11f : w * 0.34f) * m.scale;
+        float bh = h * 0.42f * m.scale * m.aspect;
+        float spread = letters ? (b - 1.5f) * w * 0.16f : 0.0f;
+        float cx = (p0.x + p1.x) * 0.5f + spread + m.ox * w * 0.22f;
+        float cy = (p0.y + p1.y) * 0.5f + m.oy * h * 0.28f;
+        float rad = m.rot * 0.01745329252f;
+        float cs = std::cos(rad), sn = std::sin(rad);
+        float hx = bw * 0.5f, hy = bh * 0.5f;
+        ImVec2 q[4];
+        float xs[4] = {-hx, hx, hx, -hx};
+        float ys[4] = {-hy, -hy, hy, hy};
+        for (int i = 0; i < 4; i++) {
+            q[i].x = cx + xs[i] * cs - ys[i] * sn;
+            q[i].y = cy + xs[i] * sn + ys[i] * cs;
+        }
+        int al = (int)(m.alpha * 255.0f);
+        if (al < 0) al = 0;
+        if (al > 255) al = 255;
+        ImU32 fill = letters ? IM_COL32(86, 214, 206, al) : IM_COL32(214, 176, 96, al);
+        ImU32 rim = letters ? IM_COL32(214, 255, 248, al) : IM_COL32(255, 236, 196, al);
+        dl->AddTriangleFilled(q[0], q[1], q[2], fill);
+        dl->AddTriangleFilled(q[0], q[2], q[3], fill);
+        dl->AddLine(q[0], q[1], rim, 1.4f);
+        dl->AddLine(q[1], q[2], rim, 1.4f);
+        dl->AddLine(q[2], q[3], rim, 1.4f);
+        dl->AddLine(q[3], q[0], rim, 1.4f);
+    }
     dl->PopClipRect();
 }
 
@@ -8992,7 +9048,7 @@ static void DrawTitleRunGL(int face, float size, float x, float y, const std::st
             a = cur[3] * lm.alpha;
             float rcx = (x0 + x1) * 0.5f + lm.ox;
             float rcy = (y0 + y1) * 0.5f + lm.oy;
-            float hw = (x1 - x0) * 0.5f * lm.scale;
+            float hw = (x1 - x0) * 0.5f * lm.scale * lm.aspect;
             float hh = (y1 - y0) * 0.5f * lm.scale;
             x0 = rcx - hw; y0 = rcy - hh; x1 = rcx + hw; y1 = rcy + hh;
             lrad = lm.rot * 0.01745329252f;
