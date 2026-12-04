@@ -9281,6 +9281,24 @@ float SnapStart(int ignore, float dur, float proposed) {
     return best;
 }
 
+static float ButtToNeighbor(int track, int ignore, float dur, float start) {
+    if (dur < 0.05f) dur = 0.05f;
+    if (start < 0.0f) start = 0.0f;
+    float reach = 0.35f;
+    float best = start;
+    float bestD = reach;
+    for (int i = 0; i < (int)clips.size(); i++) {
+        if (i == ignore || clips[i].track != track) continue;
+        float s = clips[i].startTime;
+        float e = s + clips[i].duration;
+        float dEnd = std::fabs(start - e);
+        if (dEnd > 0.0004f && dEnd < bestD) { bestD = dEnd; best = std::max(0.0f, e); }
+        float dStart = std::fabs((start + dur) - s);
+        if (dStart > 0.0004f && dStart < bestD) { bestD = dStart; best = std::max(0.0f, s - dur); }
+    }
+    return best;
+}
+
 static void ClearGroupDrag() {
     groupClipDrag.clear();
     groupSubDrag.clear();
@@ -9381,6 +9399,7 @@ static void AddClipOnTrack(Clip c, float dropT) {
         c.startTime = at;
     } else {
         c.startTime = SnapStart(-1, c.duration, dropT);
+        c.startTime = ButtToNeighbor(c.track, -1, c.duration, c.startTime);
     }
     clips.push_back(c);
 }
@@ -14684,6 +14703,12 @@ int main(int argc, char* argv[]) {
                         ReleaseGsImageContain(clips[draggingClip]);
                     }
                     FollowLeaderChannel(draggingClip, prevTrack);
+                }
+                float joined = ButtToNeighbor(clips[draggingClip].track, draggingClip, clips[draggingClip].duration, clips[draggingClip].startTime);
+                float extra = joined - clips[draggingClip].startTime;
+                if (std::fabs(extra) > 0.0004f) {
+                    if (groupClipDrag.empty() && groupSubDrag.empty()) clips[draggingClip].startTime = joined;
+                    else ApplyGroupDelta(joined - groupAnchor);
                 }
             } else { draggingClip = -1; ClearGroupDrag(); }
         }

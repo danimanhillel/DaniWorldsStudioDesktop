@@ -542,6 +542,8 @@ PushAfter(std::min(at, rightStart), delta, at);
 c.startTime = at;
 ```
 
+A clip dropped or dragged on a track also sticks to a neighbor on that same track when the gap or the overlap is under 0.35s (`ButtToNeighbor`). The new start lands on the other clip's end, or the new end lands on the other clip's start. That removes the empty frames that held the last picture. A larger gap stays. This runs after `SnapStart`, including when snap is off.
+
 Undo already covers this: `UndoTick` snapshots on mouse-up and coalesces while
 the button is down. Do not add a second undo path for ripple or group drag.
 
