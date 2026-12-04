@@ -11401,6 +11401,58 @@ static void RefreshAllLooks() {
     for (auto& b : gLooks) RefreshLookBin(b);
 }
 
+static unsigned char gTitleFav[160];
+
+static std::wstring TitleFavPath() {
+    return LookRootW() + L"\\title-favorites.txt";
+}
+
+static bool TitleFavOn(int kind) {
+    return kind >= 0 && kind < kTitleKinds && kind < 160 && gTitleFav[kind] != 0;
+}
+
+static void LoadTitleFav() {
+    memset(gTitleFav, 0, sizeof(gTitleFav));
+    FILE* f = _wfopen(TitleFavPath().c_str(), L"rb");
+    if (!f) return;
+    int k = 0;
+    while (fscanf(f, "%d", &k) == 1) {
+        if (k >= 0 && k < kTitleKinds && k < 160) gTitleFav[k] = 1;
+    }
+    fclose(f);
+}
+
+static void SaveTitleFav() {
+    FILE* f = _wfopen(TitleFavPath().c_str(), L"wb");
+    if (!f) return;
+    for (int i = 0; i < kTitleKinds && i < 160; i++)
+        if (gTitleFav[i]) fprintf(f, "%d\n", i);
+    fclose(f);
+}
+
+static void ToggleTitleFav(int kind) {
+    if (kind < 0 || kind >= kTitleKinds || kind >= 160) return;
+    gTitleFav[kind] = gTitleFav[kind] ? 0 : 1;
+    SaveTitleFav();
+}
+
+static void DrawFavStar(ImDrawList* dl, ImVec2 c, float r, bool on) {
+    if (!dl) return;
+    ImVec2 pts[10];
+    for (int i = 0; i < 10; i++) {
+        float ang = -1.5707963f + (float)i * (3.14159265f / 5.0f);
+        float rad = (i % 2 == 0) ? r : r * 0.42f;
+        pts[i] = ImVec2(c.x + std::cos(ang) * rad, c.y + std::sin(ang) * rad);
+    }
+    ImU32 col = on ? IM_COL32(255, 196, 64, 255) : IM_COL32(210, 210, 216, 150);
+    if (on) {
+        for (int i = 0; i < 10; i++)
+            dl->AddTriangleFilled(c, pts[i], pts[(i + 1) % 10], col);
+    } else {
+        dl->AddPolyline(pts, 10, col, ImDrawFlags_Closed, 1.25f);
+    }
+}
+
 static std::string LookFilePath(const char* kind, const std::string& name) {
     std::wstring w = LookDirW(kind) + L"\\" + Utf8ToWide(name) + L".dlook";
     return WideToUtf8(w.c_str());
@@ -13504,6 +13556,7 @@ int main(int argc, char* argv[]) {
     ImGui_ImplOpenGL3_Init("#version 130");
 
     RefreshAllLooks();
+    LoadTitleFav();
 
     bool running = true;
     SDL_Event event;
@@ -13939,22 +13992,40 @@ int main(int argc, char* argv[]) {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Titles")) {
-            ImGui::TextDisabled("Drag onto the TEXT lane");
+            ImGui::TextDisabled("Drag onto the TEXT lane. Star keeps a favorite.");
             ImGui::BeginChild("libtitles", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
             float gap = 6.0f;
             float cellW = std::max(70.0f, (ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f);
             float thumbH = cellW * 9.0f / 16.0f;
-            for (int i = 0; i < kTitleKinds; i++) {
-                if (i % 3 != 0) ImGui::SameLine(0, gap);
+            int titleOrder[160];
+            int titleN = 0;
+            for (int pass = 0; pass < 2; pass++) {
+                for (int i = 0; i < kTitleKinds && titleN < 160; i++) {
+                    if (TitleFavOn(i) == (pass == 0)) titleOrder[titleN++] = i;
+                }
+            }
+            for (int n = 0; n < titleN; n++) {
+                int i = titleOrder[n];
+                if (n % 3 != 0) ImGui::SameLine(0, gap);
                 ImGui::PushID(9100 + i);
                 ImGui::BeginGroup();
                 ImGui::InvisibleButton("##titlecard", ImVec2(cellW, thumbH));
-                DrawTitleCard(ImGui::GetWindowDrawList(), ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), i);
+                ImVec2 c0 = ImGui::GetItemRectMin();
+                ImVec2 c1 = ImGui::GetItemRectMax();
+                DrawTitleCard(ImGui::GetWindowDrawList(), c0, c1, i);
+                ImVec2 back = ImGui::GetCursorScreenPos();
+                ImGui::SetCursorScreenPos(ImVec2(c1.x - 22.0f, c0.y + 2.0f));
+                bool starHit = ImGui::InvisibleButton("##fav", ImVec2(20.0f, 20.0f));
+                bool starHot = ImGui::IsItemHovered();
+                ImGui::SetCursorScreenPos(back);
+                DrawFavStar(ImGui::GetWindowDrawList(), ImVec2(c1.x - 12.0f, c0.y + 12.0f), 7.0f, TitleFavOn(i));
+                if (starHit) ToggleTitleFav(i);
+                if (starHot) ImGui::SetTooltip(TitleFavOn(i) ? "Remove favorite" : "Favorite");
                 ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + cellW);
                 ImGui::TextUnformatted(TitleKindName(i));
                 ImGui::PopTextWrapPos();
                 ImGui::EndGroup();
-                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+                if (!starHot && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
                     ImGui::SetDragDropPayload("TITLE", &i, sizeof(int));
                     ImGui::TextUnformatted(TitleKindName(i));
                     ImGui::EndDragDropSource();
