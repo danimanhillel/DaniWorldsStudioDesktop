@@ -395,6 +395,8 @@ Only while the Transform panel is open **and** the clip is on screen
 
 Position X and Y are **-2 to 2**. That is the slider, the preview drag, a saved Transform or Green screen look, and the `K` line. Do not clamp them back to -1..1.
 
+Dragging a clip (Transform move), a title, or an effect in the preview snaps each axis to the display center when that axis is within 16 pixels. A light line shows the midline that caught. The drag keeps the unsnapped position, so pulling farther leaves the center. Do not snap from the already-snapped value or the element cannot leave.
+
 `xformHolds` is true when the panel is hovered, **or** when
 `ActiveIdWindow` is that Transform window and any item is active. Clear
 `xformDrag` in `ClearTimelineDrags`, when the panel closes, and on mouse-up.

@@ -7650,6 +7650,88 @@ static void DrawObjectShadow(const ImVec2 q[4], float amount, float thickPx) {
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 }
 
+static bool centerGuideX = false;
+static bool centerGuideY = false;
+static ImVec2 centerGuide0(0, 0);
+static ImVec2 centerGuide1(0, 0);
+static int centerDragKind = 0;
+static int centerDragId = -1;
+static float centerRawX = 0.0f;
+static float centerRawY = 0.0f;
+
+static void CenterDragStop() {
+    centerDragKind = 0;
+    centerDragId = -1;
+}
+
+static void CenterGuideSet(bool onX, bool onY) {
+    centerGuideX = onX;
+    centerGuideY = onY;
+    if (previewFrameValid) {
+        centerGuide0 = previewFrameMin;
+        centerGuide1 = previewFrameMax;
+    }
+}
+
+static float CenterSnapZero(float raw, float span, bool& on) {
+    float px = raw * span * 0.5f;
+    if (std::fabs(px) <= 16.0f) { on = true; return 0.0f; }
+    on = false;
+    return raw;
+}
+
+static float CenterSnapHalf(float raw, float span, bool& on) {
+    float px = (raw - 0.5f) * span;
+    if (std::fabs(px) <= 16.0f) { on = true; return 0.5f; }
+    on = false;
+    return raw;
+}
+
+static void DrawCenterGuides() {
+    bool drawX = centerGuideX;
+    bool drawY = centerGuideY;
+    centerGuideX = false;
+    centerGuideY = false;
+    if (!drawX && !drawY) return;
+    float x0 = centerGuide0.x, y0 = centerGuide0.y, x1 = centerGuide1.x, y1 = centerGuide1.y;
+    if (x1 - x0 < 2.0f || y1 - y0 < 2.0f) return;
+    ImGuiIO& io = ImGui::GetIO();
+    if (pglUseProgram) pglUseProgram(0);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glDisable(GL_SCISSOR_TEST);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(0, io.DisplaySize.x, io.DisplaySize.y, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glColor4f(0.45f, 0.86f, 1.0f, 0.90f);
+    glLineWidth(1.0f);
+    glBegin(GL_LINES);
+    if (drawX) {
+        float mx = (x0 + x1) * 0.5f;
+        glVertex2f(mx, y0);
+        glVertex2f(mx, y1);
+    }
+    if (drawY) {
+        float my = (y0 + y1) * 0.5f;
+        glVertex2f(x0, my);
+        glVertex2f(x1, my);
+    }
+    glEnd();
+    glLineWidth(1.0f);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glDisable(GL_BLEND);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+}
+
 #ifdef HAVE_FFMPEG
 static float ShownAspect(int clip) {
     if (clip >= 0) {
@@ -7763,8 +7845,22 @@ static void DragXform(int clip, int top) {
     float rad = c.gsRot * 0.01745329252f;
     float cs = std::cos(rad), sn = std::sin(rad);
     if (xformDrag == 1) {
-        c.gsX += pio.MouseDelta.x / (pw * 0.5f);
-        c.gsY += pio.MouseDelta.y / (ph * 0.5f);
+        if (centerDragKind != 1 || centerDragId != clip) {
+            centerDragKind = 1;
+            centerDragId = clip;
+            centerRawX = c.gsX;
+            centerRawY = c.gsY;
+        }
+        centerRawX += pio.MouseDelta.x / (pw * 0.5f);
+        centerRawY += pio.MouseDelta.y / (ph * 0.5f);
+        if (centerRawX < -2.0f) centerRawX = -2.0f;
+        if (centerRawX > 2.0f) centerRawX = 2.0f;
+        if (centerRawY < -2.0f) centerRawY = -2.0f;
+        if (centerRawY > 2.0f) centerRawY = 2.0f;
+        bool hitX = false, hitY = false;
+        c.gsX = CenterSnapZero(centerRawX, pw, hitX);
+        c.gsY = CenterSnapZero(centerRawY, ph, hitY);
+        CenterGuideSet(hitX, hitY);
     } else if (xformDrag == 2) {
         c.gsScale += (pio.MouseDelta.x * (cs - sn) + pio.MouseDelta.y * (sn + cs)) / std::max(40.0f, pw * 0.25f);
         c.gsFit = 2;
@@ -9615,14 +9711,20 @@ static void UpdateTitlePlace() {
         float fw = std::max(1.0f, previewFrameMax.x - previewFrameMin.x);
         float fh = std::max(1.0f, previewFrameMax.y - previewFrameMin.y);
         Motion mv = TitleMotion(card, currentTime);
-        float nx = (m.x - previewFrameMin.x) / fw - mv.ox * 0.5f;
-        float ny = (m.y - previewFrameMin.y) / fh - mv.oy * 0.5f;
+        float visX = (m.x - previewFrameMin.x) / fw;
+        float visY = (m.y - previewFrameMin.y) / fh;
+        bool hitX = false, hitY = false;
+        visX = CenterSnapHalf(visX, fw, hitX);
+        visY = CenterSnapHalf(visY, fh, hitY);
+        float nx = visX - mv.ox * 0.5f;
+        float ny = visY - mv.oy * 0.5f;
         if (nx < 0.04f) nx = 0.04f;
         if (nx > 0.96f) nx = 0.96f;
         if (ny < 0.04f) ny = 0.04f;
         if (ny > 0.96f) ny = 0.96f;
         card.x = nx;
         card.y = ny;
+        CenterGuideSet(hitX, hitY);
     } else if (!ImGui::IsMouseDown(0)) {
         titlePosDrag = false;
     } else if (ImGui::IsMouseClicked(0) && !ImGui::GetIO().WantTextInput && TitleWordsHit(m)) {
@@ -9925,6 +10027,7 @@ static void ClearTimelineDrags() {
     ovDragMode = 0;
     ovDragIndex = -1;
     xformDrag = 0;
+    CenterDragStop();
     marqueeLive = false;
     marqueeKind = 0;
     marqueeMoved = false;
@@ -13887,10 +13990,14 @@ int main(int argc, char* argv[]) {
             ovDragMode = 0;
             ovDragIndex = -1;
             xformDrag = 0;
+            CenterDragStop();
         } else if (ovDragMode == 0 || !ImGui::IsMouseDown(0)) {
-            if (!ImGui::IsMouseDown(0)) { ovDragMode = 0; ovDragIndex = -1; xformDrag = 0; }
+            if (!ImGui::IsMouseDown(0)) { ovDragMode = 0; ovDragIndex = -1; xformDrag = 0; CenterDragStop(); }
         }
-        if (!xformOpen) xformDrag = 0;
+        if (!xformOpen) {
+            xformDrag = 0;
+            if (centerDragKind == 1) CenterDragStop();
+        }
         if (!TimelinePointerBusy() && ImGui::IsMouseClicked(0) && ovDragMode == 0 && xformDrag == 0) {
             ImVec2 m = ImGui::GetMousePos();
             if (m.x >= previewFrameMin.x && m.y >= previewFrameMin.y && m.x <= previewFrameMax.x && m.y <= previewFrameMax.y) {
@@ -13928,8 +14035,22 @@ int main(int argc, char* argv[]) {
             }
             float bx = x, by = y, bs = sc, br = rot;
             if (ovDragMode == 1) {
-                x += pio.MouseDelta.x / (fw * 0.5f);
-                y += pio.MouseDelta.y / (fh * 0.5f);
+                if (centerDragKind != 2 || centerDragId != ovDragIndex) {
+                    centerDragKind = 2;
+                    centerDragId = ovDragIndex;
+                    centerRawX = x;
+                    centerRawY = y;
+                }
+                centerRawX += pio.MouseDelta.x / (fw * 0.5f);
+                centerRawY += pio.MouseDelta.y / (fh * 0.5f);
+                if (centerRawX < -1.2f) centerRawX = -1.2f;
+                if (centerRawX > 1.2f) centerRawX = 1.2f;
+                if (centerRawY < -1.2f) centerRawY = -1.2f;
+                if (centerRawY > 1.2f) centerRawY = 1.2f;
+                bool hitX = false, hitY = false;
+                x = CenterSnapZero(centerRawX, fw, hitX);
+                y = CenterSnapZero(centerRawY, fh, hitY);
+                CenterGuideSet(hitX, hitY);
             } else if (ovDragMode == 2) {
                 sc += (pio.MouseDelta.x + pio.MouseDelta.y) / std::max(40.0f, fw * 0.25f);
             } else if (ovDragMode == 3) {
@@ -16341,6 +16462,7 @@ int main(int argc, char* argv[]) {
             glPopMatrix();
             glMatrixMode(GL_MODELVIEW);
         }
+        DrawCenterGuides();
         DrawXformChrome(topClip, previewPlate);
         };
         blitPreview();
@@ -16354,6 +16476,7 @@ int main(int argc, char* argv[]) {
         }
 #endif
         UpdateTitlePlace();
+        DrawCenterGuides();
         if (undoRequest > 0) PerformUndo();
         else UndoTick();
         SDL_GL_SwapWindow(window);
