@@ -2931,14 +2931,15 @@ struct Motion {
     float aspect = 1.0f;
 };
 
-static const int kAnimCount = 19;
+static const int kAnimCount = 26;
 
 static const char* AnimName(int kind) {
     static const char* names[] = {
         "Drop", "Slide", "Bounce", "Fade Move", "Spin Zoom",
         "Pop", "Swing", "Whip", "Rise", "Shrink",
         "Flip", "Spiral", "Drift", "Punch", "Float", "Flicker",
-        "Zoom In", "Zoom Out", "Zoom In+"
+        "Zoom In", "Zoom Out", "Zoom In+",
+        "Spark", "Gather", "Type", "Cascade", "Tumble", "Rain", "Split"
     };
     if (kind >= 0 && kind < kAnimCount) return names[kind];
     return "Motion";
@@ -2968,6 +2969,7 @@ static void AnimDefaults(int kind, int& dir, float& speed, int& fadeOut, float& 
     else if (kind == 15) { speed = 3.0f; fadeOut = 0; }
     else if (kind == 16 || kind == 17) { fadeOut = 0; }
     else if (kind == 18) { fadeOut = 1; fadeIn = 1; zoom0 = 0.0f; zoom = 1.0f; }
+    else if (kind >= 19) { fadeOut = 1; zoom = 1.0f; spin = (kind == 23) ? 160.0f : 0.0f; }
 }
 
 static void MigrateAnimSliders(int kind, float& zoom, float& spin) {
@@ -3188,15 +3190,52 @@ static Motion MotionAt(int kind, int dir, float speed, int fadeOut, float zoom, 
         if (a1 > 3.0f) a1 = 3.0f;
         m.scale = a0 + (a1 - a0) * u;
         m.alpha = EdgeAlpha(local, dur, fadeIn, fadeOut);
+    } else if (kind >= 19) {
+        float u = EaseOutCubic(SpanU(local, dur, speed));
+        float env = EdgeAlpha(local, dur, 1, fadeOut);
+        float travel = zoom;
+        if (kind == 19) {
+            float rate = 1.7f;
+            float ph = local * rate;
+            ph -= std::floor(ph);
+            float lock = SpanU(local, dur, speed);
+            float duty = 0.18f + 0.82f * lock;
+            float on = ph < duty ? 1.0f : 0.12f;
+            if (lock > 0.96f) on = 1.0f;
+            float tail = fadeOut ? EdgeAlpha(local, dur, 0, 1) : 1.0f;
+            m.alpha = on * tail;
+        } else if (kind == 20) {
+            m.ox = (1.0f - u) * 0.72f * travel;
+            m.oy = (1.0f - u) * -0.48f * travel;
+            m.scale = 0.35f + 0.65f * u;
+            m.rot = spin * (1.0f - u);
+            m.alpha = u * env;
+        } else if (kind == 21) {
+            m.alpha = u * env;
+        } else if (kind == 22) {
+            m.oy = (1.0f - u) * -0.75f * travel;
+            m.alpha = u * env;
+        } else if (kind == 23) {
+            m.scale = u;
+            m.rot = spin * (1.0f - u);
+            m.alpha = (u > 0.04f ? u : 0.0f) * env;
+        } else if (kind == 24) {
+            float b = EaseOutBack(SpanU(local, dur, speed));
+            m.oy = (1.0f - b) * -0.85f * travel;
+            m.alpha = env;
+        } else {
+            m.scale = 0.25f + 0.75f * u;
+            m.alpha = u * env;
+        }
     }
-    if (kind != 2 && kind != 4 && kind != 5 && kind != 11 && kind != 18) {
+    if (kind < 19 && kind != 2 && kind != 4 && kind != 5 && kind != 11 && kind != 18) {
         float land = zoom;
         if (land < 0.05f) land = 0.05f;
         m.scale *= land;
     }
-    if (kind != 4 && kind != 11)
+    if (kind < 19 && kind != 4 && kind != 11)
         m.rot += spin;
-    float sLo = (kind == 16 || kind == 18) ? 0.0f : 0.05f;
+    float sLo = (kind == 16 || kind == 18 || kind == 23) ? 0.0f : 0.05f;
     float sHi = kind == 17 ? 18.0f : 4.0f;
     if (m.scale < sLo) m.scale = sLo;
     if (m.scale > sHi) m.scale = sHi;
@@ -3220,7 +3259,7 @@ static void PoseClip(const Clip& c, float now, float& ox, float& oy, float& scal
     if (op < 0.0f) op = 0.0f;
     if (op > 1.0f) op = 1.0f;
     cover *= op;
-    float lo = (c.anim == 16 || c.anim == 18) ? 0.0f : 0.05f;
+    float lo = (c.anim == 16 || c.anim == 18 || c.anim == 23) ? 0.0f : 0.05f;
     float hi = c.anim == 17 ? 18.0f : 4.0f;
     if (scale < lo) scale = lo;
     if (scale > hi) scale = hi;
@@ -3232,10 +3271,15 @@ static void PoseClip(const Clip& c, float now, float& ox, float& oy, float& scal
 
 static Motion TitleMotion(const TitleCard& card, float now) {
     if (card.anim < 0) return Motion();
-    Motion m = MotionAt(card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin, now - card.start, card.duration, card.animZoom0, card.animIn);
     float op = card.animOpacity;
     if (op < 0.0f) op = 0.0f;
     if (op > 1.0f) op = 1.0f;
+    if (card.anim >= 19) {
+        Motion m;
+        m.alpha = EdgeAlpha(now - card.start, card.duration, 0, card.animOut) * op;
+        return m;
+    }
+    Motion m = MotionAt(card.anim, card.animDir, card.animSpeed, card.animOut, card.animZoom, card.animSpin, now - card.start, card.duration, card.animZoom0, card.animIn);
     m.alpha *= op;
     return m;
 }
@@ -5906,19 +5950,222 @@ static void StampTurned(uint8_t* canvas, int cw, int ch, const ImFontGlyph* glyp
     }
 }
 
+struct LetterMove {
+    float ox = 0.0f;
+    float oy = 0.0f;
+    float scale = 1.0f;
+    float rot = 0.0f;
+    float alpha = 1.0f;
+};
+
+struct LetterAnim {
+    int kind = -1;
+    float local = 0.0f;
+    float dur = 1.0f;
+    float speed = 1.0f;
+    int fadeOut = 1;
+    float zoom = 1.0f;
+    float spin = 0.0f;
+    float lineW = 0.0f;
+};
+
+static const LetterAnim* gLetters = nullptr;
+
+static float LetterHash(int i, int salt) {
+    unsigned n = (unsigned)(i * 131 + salt * 17 + 3) * 747796405u;
+    n = (n ^ (n >> 13)) * 2246822519u;
+    n ^= n >> 16;
+    return (n & 65535) / 65535.0f;
+}
+
+static LetterMove LetterAt(const LetterAnim& a, int index, int count, float xInLine, float size) {
+    LetterMove g;
+    if (count < 1) count = 1;
+    if (size < 1.0f) size = 1.0f;
+    float span = a.dur < 0.05f ? 0.05f : a.dur;
+    float local = a.local;
+    if (local < 0.0f) local = 0.0f;
+    if (local > span) local = span;
+    float spd = a.speed;
+    if (spd < 0.25f) spd = 0.25f;
+    if (spd > 3.0f) spd = 3.0f;
+    float tail = 0.0f;
+    if (a.fadeOut) {
+        tail = span * 0.24f;
+        if (tail < 0.15f) tail = 0.15f;
+        if (tail > span * 0.42f) tail = span * 0.42f;
+    }
+    float intro = (span - tail) / spd;
+    if (intro < 0.18f) intro = 0.18f;
+    if (intro > span - tail) intro = std::max(0.08f, span - tail);
+    float h = LetterHash(index, a.kind);
+    float h2 = LetterHash(index, a.kind + 11);
+    float travel = a.zoom;
+    if (travel < 0.2f) travel = 0.2f;
+    if (travel > 2.5f) travel = 2.5f;
+    bool scattered = (a.kind == 19 || a.kind == 20 || a.kind == 24);
+    float order = scattered ? h : (count < 2 ? 0.0f : (float)index / (float)(count - 1));
+    float delay = order * intro * 0.62f;
+    float len = intro * 0.38f;
+    if (delay + len > intro) delay = std::max(0.0f, intro - len);
+    float u = 0.0f;
+    if (local >= delay + len) u = 1.0f;
+    else if (local > delay) u = (local - delay) / len;
+    float e = EaseOutCubic(u);
+    if (a.kind == 19) {
+        float lock = delay + len;
+        if (local >= lock) g.alpha = 1.0f;
+        else {
+            float rate = 1.35f + h * 1.15f;
+            float ph = local * rate + h * 4.7f;
+            ph -= std::floor(ph);
+            float duty = 0.12f + 0.78f * (lock > 0.001f ? local / lock : 1.0f);
+            g.alpha = ph < duty ? 1.0f : 0.08f;
+            g.rot = (h2 - 0.5f) * a.spin * (1.0f - g.alpha);
+        }
+    } else if (a.kind == 20) {
+        float ang = h * 6.2831853f;
+        float dist = size * (3.4f + h2 * 4.8f) * travel;
+        g.ox = std::cos(ang) * dist * (1.0f - e);
+        g.oy = std::sin(ang) * dist * (1.0f - e);
+        g.scale = 0.35f + 0.65f * e;
+        g.alpha = 0.05f + 0.95f * e;
+        g.rot = (h2 - 0.5f) * 2.0f * a.spin * (1.0f - e);
+    } else if (a.kind == 21) {
+        float step = intro / (float)count;
+        if (step < 0.04f) step = 0.04f;
+        float t0 = step * (float)index;
+        float lu = (local - t0) / (step * 0.8f);
+        if (lu < 0.0f) lu = 0.0f;
+        if (lu > 1.0f) lu = 1.0f;
+        g.alpha = lu;
+        g.oy = (1.0f - lu) * size * 0.18f * travel;
+    } else if (a.kind == 22) {
+        g.oy = -size * (1.15f + h * 0.35f) * travel * (1.0f - e);
+        g.alpha = e;
+    } else if (a.kind == 23) {
+        g.scale = e;
+        float turn = std::fabs(a.spin) < 1.0f ? 140.0f : a.spin;
+        g.rot = (h < 0.5f ? -1.0f : 1.0f) * turn * (1.0f - e);
+        g.alpha = e < 0.04f ? 0.0f : e;
+    } else if (a.kind == 24) {
+        float b = EaseOutBack(u);
+        g.oy = -size * (2.2f + h2 * 2.4f) * travel * (1.0f - b);
+        g.alpha = u < 0.03f ? 0.0f : 1.0f;
+        g.rot = (h - 0.5f) * a.spin * (1.0f - e);
+    } else {
+        float from = a.lineW * 0.5f - xInLine;
+        g.ox = from * (1.0f - e);
+        g.scale = 0.72f + 0.28f * e;
+        g.alpha = 0.15f + 0.85f * e;
+        g.rot = (h - 0.5f) * a.spin * (1.0f - e);
+    }
+    if (g.scale < 0.0f) g.scale = 0.0f;
+    if (g.alpha < 0.0f) g.alpha = 0.0f;
+    if (g.alpha > 1.0f) g.alpha = 1.0f;
+    return g;
+}
+
+static void StampFlex(uint8_t* canvas, int cw, int ch, const ImFontGlyph* glyph,
+                      float x0, float y0, float x1, float y1,
+                      unsigned char cr, unsigned char cg, unsigned char cb, float opacity,
+                      float pivotX, float pivotY, float titleRad, float letterRad) {
+    if (std::fabs(letterRad) < 0.0008f) {
+        if (std::fabs(titleRad) > 0.0008f)
+            StampTurned(canvas, cw, ch, glyph, x0, y0, x1, y1, cr, cg, cb, opacity, pivotX, pivotY, titleRad);
+        else
+            StampGlyph(canvas, cw, ch, glyph, x0, y0, x1, y1, cr, cg, cb, 0, 0, 0, 0.0f, opacity);
+        return;
+    }
+    if (!glyph || fontAtlas.empty() || x1 <= x0 || y1 <= y0 || opacity < 0.004f) return;
+    float pcx = (x0 + x1) * 0.5f;
+    float pcy = (y0 + y1) * 0.5f;
+    float csL = std::cos(letterRad), snL = std::sin(letterRad);
+    float csT = std::cos(titleRad), snT = std::sin(titleRad);
+    bool title = std::fabs(titleRad) > 0.0008f;
+    float minx = 1e9f, maxx = -1e9f, miny = 1e9f, maxy = -1e9f;
+    float xs[4] = {x0, x1, x1, x0};
+    float ys[4] = {y0, y0, y1, y1};
+    for (int i = 0; i < 4; i++) {
+        float dx = xs[i] - pcx, dy = ys[i] - pcy;
+        float lx = pcx + dx * csL - dy * snL;
+        float ly = pcy + dx * snL + dy * csL;
+        float rx = lx, ry = ly;
+        if (title) {
+            dx = lx - pivotX; dy = ly - pivotY;
+            rx = pivotX + dx * csT - dy * snT;
+            ry = pivotY + dx * snT + dy * csT;
+        }
+        if (rx < minx) minx = rx;
+        if (rx > maxx) maxx = rx;
+        if (ry < miny) miny = ry;
+        if (ry > maxy) maxy = ry;
+    }
+    int ix0 = (int)std::floor(minx) - 2;
+    int iy0 = (int)std::floor(miny) - 2;
+    int ix1 = (int)std::ceil(maxx) + 2;
+    int iy1 = (int)std::ceil(maxy) + 2;
+    float gw = x1 - x0, gh = y1 - y0;
+    for (int y = iy0; y < iy1; y++) {
+        if (y < 0 || y >= ch) continue;
+        for (int x = ix0; x < ix1; x++) {
+            if (x < 0 || x >= cw) continue;
+            float px = (float)x + 0.5f, py = (float)y + 0.5f;
+            float lx = px, ly = py;
+            if (title) {
+                float dx = px - pivotX, dy = py - pivotY;
+                lx = pivotX + dx * csT + dy * snT;
+                ly = pivotY - dx * snT + dy * csT;
+            }
+            float dx = lx - pcx, dy = ly - pcy;
+            float bx = pcx + dx * csL + dy * snL;
+            float by = pcy - dx * snL + dy * csL;
+            float inset = std::min(std::min(bx - x0, x1 - bx), std::min(by - y0, y1 - by));
+            if (inset <= -1.15f) continue;
+            float cov = SoftCover(inset, 1.15f);
+            if (cov <= 0.004f) continue;
+            float u = (bx - x0) / gw;
+            float v = (by - y0) / gh;
+            if (u < 0.0f) u = 0.0f;
+            if (v < 0.0f) v = 0.0f;
+            if (u > 1.0f) u = 1.0f;
+            if (v > 1.0f) v = 1.0f;
+            float ax = (glyph->U0 + u * (glyph->U1 - glyph->U0)) * (float)fontAtlasW;
+            float ay = (glyph->V0 + v * (glyph->V1 - glyph->V0)) * (float)fontAtlasH;
+            float minX = glyph->U0 * (float)fontAtlasW + 0.5f;
+            float maxX = glyph->U1 * (float)fontAtlasW - 0.5f;
+            float minY = glyph->V0 * (float)fontAtlasH + 0.5f;
+            float maxY = glyph->V1 * (float)fontAtlasH - 0.5f;
+            if (maxX < minX) { minX = maxX = (minX + maxX) * 0.5f; }
+            if (maxY < minY) { minY = maxY = (minY + maxY) * 0.5f; }
+            if (ax < minX) ax = minX;
+            if (ax > maxX) ax = maxX;
+            if (ay < minY) ay = minY;
+            if (ay > maxY) ay = maxY;
+            float fill = AtlasAlpha(ax, ay) * cov;
+            if (fill < 0.004f) continue;
+            BlendPixel(canvas + ((size_t)y * (size_t)cw + (size_t)x) * 4, cr, cg, cb, fill * opacity);
+        }
+    }
+}
+
 static void TitleBlit(uint8_t* canvas, int cw, int ch, int face, float size, float x, float y,
                       const std::string& text, float track, float grow,
                       unsigned char cr, unsigned char cg, unsigned char cb, float opacity,
                       float pivotX = 0.0f, float pivotY = 0.0f, float rad = 0.0f) {
     if (!FaceFont(face) || text.empty() || opacity < 0.004f) return;
     const char* p = text.c_str();
+    int count = 0;
+    for (const char* q = p; *q; ) { DecodeUtf8(q); count++; }
     bool gap = false;
-    bool turn = std::fabs(rad) > 0.0008f;
+    bool per = gLetters && gLetters->kind >= 19;
+    float origin = x;
+    int index = 0;
     while (*p) {
         unsigned cp = DecodeUtf8(p);
         ImFont* used = nullptr;
         const ImFontGlyph* glyph = TakeGlyph(face, cp, used);
-        if (!glyph || !used || used->FontSize < 1.0f) { x += size * 0.5f; gap = true; continue; }
+        if (!glyph || !used || used->FontSize < 1.0f) { x += size * 0.5f; gap = true; index++; continue; }
         if (gap) x += track * size;
         gap = true;
         float scale = size / used->FontSize;
@@ -5926,9 +6173,22 @@ static void TitleBlit(uint8_t* canvas, int cw, int ch, int face, float size, flo
         float y0 = y + glyph->Y0 * scale - grow;
         float x1 = x + glyph->X1 * scale + grow;
         float y1 = y + glyph->Y1 * scale + grow;
-        if (turn) StampTurned(canvas, cw, ch, glyph, x0, y0, x1, y1, cr, cg, cb, opacity, pivotX, pivotY, rad);
-        else StampGlyph(canvas, cw, ch, glyph, x0, y0, x1, y1, cr, cg, cb, 0, 0, 0, 0.0f, opacity);
+        float a = opacity;
+        float lrad = 0.0f;
+        if (per) {
+            LetterMove lm = LetterAt(*gLetters, index, count, x - origin, size);
+            a *= lm.alpha;
+            float rcx = (x0 + x1) * 0.5f + lm.ox;
+            float rcy = (y0 + y1) * 0.5f + lm.oy;
+            float hw = (x1 - x0) * 0.5f * lm.scale;
+            float hh = (y1 - y0) * 0.5f * lm.scale;
+            x0 = rcx - hw; y0 = rcy - hh; x1 = rcx + hw; y1 = rcy + hh;
+            lrad = lm.rot * 0.01745329252f;
+        }
+        if (a >= 0.004f && x1 > x0 && y1 > y0)
+            StampFlex(canvas, cw, ch, glyph, x0, y0, x1, y1, cr, cg, cb, a, pivotX, pivotY, rad, lrad);
         x += glyph->AdvanceX * scale;
+        index++;
     }
 }
 
@@ -6349,9 +6609,23 @@ static void BurnTitles(uint8_t* canvas, int cw, int ch, float t) {
             float x = place.align == 1 ? left : ax - w * 0.5f;
             float inkFill[3] = {card.fill[0], card.fill[1], card.fill[2]};
             if (place.look == 4 && second) { inkFill[0] = 0.91f; inkFill[1] = 0.34f; inkFill[2] = 0.28f; }
+            LetterAnim la;
+            const LetterAnim* prevL = gLetters;
+            if (card.anim >= 19) {
+                la.kind = card.anim;
+                la.local = t - card.start;
+                la.dur = card.duration;
+                la.speed = card.animSpeed;
+                la.fadeOut = card.animOut;
+                la.zoom = card.animZoom;
+                la.spin = card.animSpin;
+                la.lineW = w;
+                gLetters = &la;
+            }
             if (place.ghost)
                 TitlePaintCpu(canvas, cw, ch, face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f, mv.alpha, ax, ay, rad);
             TitlePaintCpu(canvas, cw, ch, face, sz, x, yy, s, track, inkFill, card.edge, card.edgeAmt, card.shade, mv.alpha, ax, ay, rad, card.shadeThick, place.look);
+            gLetters = prevL;
         };
         if (place.subAbove) {
             one(under, subFace, subSize, y, 0.0f, true);
@@ -7778,6 +8052,10 @@ static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, fl
         ImGui::SliderFloat("Speed", &speed, 0.35f, 2.5f, "%.2f");
         if (speed < 0.35f) speed = 0.35f;
         if (speed > 2.5f) speed = 2.5f;
+    } else if (kind >= 19) {
+        ImGui::SliderFloat("Speed", &speed, 0.35f, 2.5f, "%.2f");
+        if (speed < 0.35f) speed = 0.35f;
+        if (speed > 2.5f) speed = 2.5f;
     } else {
         ImGui::TextUnformatted("From");
         ImGui::RadioButton("Left", &dir, 0);
@@ -7804,6 +8082,10 @@ static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, fl
         ImGui::SliderFloat("End size", &zoom, 0.0f, 3.0f, "%.2f");
         if (zoom < 0.0f) zoom = 0.0f;
         if (zoom > 3.0f) zoom = 3.0f;
+    } else if (kind >= 19) {
+        ImGui::SliderFloat("Distance", &zoom, 0.2f, 2.5f, "%.2f");
+        if (zoom < 0.2f) zoom = 0.2f;
+        if (zoom > 2.5f) zoom = 2.5f;
     } else {
         ImGui::SliderFloat("Zoom", &zoom, 0.2f, 2.5f, "%.2f");
         if (zoom < 0.2f) zoom = 0.2f;
@@ -7818,6 +8100,13 @@ static void DrawMotionFields(int& kind, int& dir, float& speed, int& fadeOut, fl
     if (kind == 16) ImGui::TextDisabled("Grows from nothing to Zoom.");
     else if (kind == 17) ImGui::TextDisabled("Starts at Zoom and grows until it leaves the frame.");
     else if (kind == 18) ImGui::TextDisabled("From start size to end size. Speed is how fast it arrives.");
+    else if (kind == 19) ImGui::TextDisabled("Each letter blinks in its own slow rhythm until it locks. Fade out is the ending.");
+    else if (kind == 20) ImGui::TextDisabled("Each letter comes in from a different place and lands in the word.");
+    else if (kind == 21) ImGui::TextDisabled("Letters appear in order, then the word can fade out.");
+    else if (kind == 22) ImGui::TextDisabled("Letters rise into place, one after another.");
+    else if (kind == 23) ImGui::TextDisabled("Each letter turns into place. Spin is how far it turns.");
+    else if (kind == 24) ImGui::TextDisabled("Letters drop in from above, each from its own height.");
+    else if (kind == 25) ImGui::TextDisabled("Letters slide out from the middle into the word.");
     else ImGui::TextDisabled("Zoom is the size it keeps. Spin is the turn it keeps.");
     if (ImGui::Button("Clear motion")) kind = -1;
 }
@@ -8675,18 +8964,69 @@ static void DrawLineGL(ImFont* font, float size, float x, float y, const std::st
 static void DrawTitleRunGL(int face, float size, float x, float y, const std::string& text, float track, float grow) {
     if (!FaceFont(face) || text.empty()) return;
     const char* p = text.c_str();
+    int count = 0;
+    for (const char* q = p; *q; ) { DecodeUtf8(q); count++; }
     bool gap = false;
+    bool per = gLetters && gLetters->kind >= 19;
+    float origin = x;
+    int index = 0;
+    float cur[4] = {1, 1, 1, 1};
+    glGetFloatv(GL_CURRENT_COLOR, cur);
+    glBegin(GL_QUADS);
     while (*p) {
         unsigned cp = DecodeUtf8(p);
         ImFont* used = nullptr;
         const ImFontGlyph* g = TakeGlyph(face, cp, used);
-        if (!g || !used || used->FontSize < 1.0f) { x += size * 0.5f; gap = true; continue; }
+        if (!g || !used || used->FontSize < 1.0f) { x += size * 0.5f; gap = true; index++; continue; }
         if (gap) x += track * size;
         gap = true;
         float scale = size / used->FontSize;
-        DrawGlyphQuad(g, x + g->X0 * scale - grow, y + g->Y0 * scale - grow, x + g->X1 * scale + grow, y + g->Y1 * scale + grow);
+        float x0 = x + g->X0 * scale - grow;
+        float y0 = y + g->Y0 * scale - grow;
+        float x1 = x + g->X1 * scale + grow;
+        float y1 = y + g->Y1 * scale + grow;
+        float lrad = 0.0f;
+        float a = cur[3];
+        if (per) {
+            LetterMove lm = LetterAt(*gLetters, index, count, x - origin, size);
+            a = cur[3] * lm.alpha;
+            float rcx = (x0 + x1) * 0.5f + lm.ox;
+            float rcy = (y0 + y1) * 0.5f + lm.oy;
+            float hw = (x1 - x0) * 0.5f * lm.scale;
+            float hh = (y1 - y0) * 0.5f * lm.scale;
+            x0 = rcx - hw; y0 = rcy - hh; x1 = rcx + hw; y1 = rcy + hh;
+            lrad = lm.rot * 0.01745329252f;
+            glEnd();
+            glColor4f(cur[0], cur[1], cur[2], a);
+            glBegin(GL_QUADS);
+        }
+        if (a >= 0.004f && x1 > x0 && y1 > y0) {
+            if (std::fabs(lrad) > 0.0008f) {
+                float pcx = (x0 + x1) * 0.5f, pcy = (y0 + y1) * 0.5f;
+                float cs = std::cos(lrad), sn = std::sin(lrad);
+                float qx[4] = {x0, x1, x1, x0};
+                float qy[4] = {y0, y0, y1, y1};
+                float du = 0.0f, dv = 0.0f;
+                if (fontAtlasW > 1 && fontAtlasH > 1) {
+                    du = 0.5f / (float)fontAtlasW;
+                    dv = 0.5f / (float)fontAtlasH;
+                }
+                float u0 = g->U0 + du, v0 = g->V0 + dv, u1 = g->U1 - du, v1 = g->V1 - dv;
+                float us[4] = {u0, u1, u1, u0};
+                float vs[4] = {v0, v0, v1, v1};
+                for (int k = 0; k < 4; k++) {
+                    float dx = qx[k] - pcx, dy = qy[k] - pcy;
+                    glTexCoord2f(us[k], vs[k]);
+                    glVertex2f(pcx + dx * cs - dy * sn, pcy + dx * sn + dy * cs);
+                }
+            } else {
+                DrawGlyphQuad(g, x0, y0, x1, y1);
+            }
+        }
         x += g->AdvanceX * scale;
+        index++;
     }
+    glEnd();
 }
 
 static void TitleFlareGL(int face, float size, float x, float y, const std::string& text, float track, float fade) {
@@ -8728,9 +9068,7 @@ static void TitlePaintGL(int face, float size, float x, float y, const std::stri
         for (int i = 0; i < n; i++) {
             const InkStep& s = steps[i];
             glColor4f(s.r, s.g, s.b, s.a * fade);
-            glBegin(GL_QUADS);
             DrawTitleRunGL(face, size, x + s.ox * size * thick, y + s.oy * size * thick, text, track, s.grow * size * thick);
-            glEnd();
         }
         if (look == 8) {
             TitleFlareGL(face, size, x, y, text, track, fade);
@@ -8741,31 +9079,21 @@ static void TitlePaintGL(int face, float size, float x, float y, const std::stri
     TitleShell sh = TitleShellOf(size, edgeAmt, shadeThick);
     if (shade > 0.02f) {
         glColor4f(0.0f, 0.0f, 0.0f, shade * 0.22f * fade);
-        glBegin(GL_QUADS);
         DrawTitleRunGL(face, size, x, y + sh.shadeY, text, track, sh.shadeGrow);
-        glEnd();
         glColor4f(0.0f, 0.0f, 0.0f, shade * 0.42f * fade);
-        glBegin(GL_QUADS);
         DrawTitleRunGL(face, size, x + size * 0.004f, y + sh.shadeY2, text, track, sh.shadeGrow2);
-        glEnd();
     }
     if (sh.edgeOuter > 0.2f && edge) {
         glColor4f(edge[0], edge[1], edge[2], 0.40f * fade);
-        glBegin(GL_QUADS);
         DrawTitleRunGL(face, size, x, y, text, track, sh.edgeOuter);
-        glEnd();
         glColor4f(edge[0], edge[1], edge[2], 0.95f * fade);
-        glBegin(GL_QUADS);
         DrawTitleRunGL(face, size, x, y, text, track, sh.edgeInner);
-        glEnd();
     }
     float fr = fill ? fill[0] : 1.0f;
     float fg = fill ? fill[1] : 1.0f;
     float fb = fill ? fill[2] : 1.0f;
     glColor4f(fr, fg, fb, fade);
-    glBegin(GL_QUADS);
     DrawTitleRunGL(face, size, x, y, text, track, 0.0f);
-    glEnd();
 }
 
 static void TitleMarksGL(float x0, float y0, float x1, float y1, float weight, int rule, int frame, int motif, const float col[3], const float edgeCol[3], float fade = 1.0f) {
@@ -9148,9 +9476,23 @@ static void DrawPreviewTitles(ImVec2 pic0, ImVec2 pic1) {
             }
             float inkFill[3] = {card.fill[0], card.fill[1], card.fill[2]};
             if (place.look == 4 && second) { inkFill[0] = 0.91f; inkFill[1] = 0.34f; inkFill[2] = 0.28f; }
+            LetterAnim la;
+            const LetterAnim* prevL = gLetters;
+            if (card.anim >= 19) {
+                la.kind = card.anim;
+                la.local = currentTime - card.start;
+                la.dur = card.duration;
+                la.speed = card.animSpeed;
+                la.fadeOut = card.animOut;
+                la.zoom = card.animZoom;
+                la.spin = card.animSpin;
+                la.lineW = w;
+                gLetters = &la;
+            }
             if (place.ghost)
                 TitlePaintGL(face, sz, x - sz * 0.045f, yy, s, track, card.edge, card.edge, 0.0f, 0.0f, mv.alpha);
             TitlePaintGL(face, sz, x, yy, s, track, inkFill, card.edge, card.edgeAmt, card.shade, mv.alpha, card.shadeThick, place.look);
+            gLetters = prevL;
             if (spin) glPopMatrix();
         };
         float top = y;
