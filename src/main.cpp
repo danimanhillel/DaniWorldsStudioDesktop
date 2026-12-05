@@ -822,6 +822,7 @@ struct PreviewRam {
         float from = 0;
         float to = 0;
         bool image = false;
+        int protect = -1;
     };
 
     std::mutex mu;
@@ -890,7 +891,7 @@ struct PreviewRam {
         return room >= bytes;
     }
 
-    bool MakeRoom(int keep, size_t need) {
+    bool MakeRoom(int keep, size_t need, int protect = -1) {
         const uint64_t cap = 1024ull << 20;
         auto tooBig = [&]() {
             return usedBytes.load() + (uint64_t)need > cap || !RoomFor(need);
@@ -901,7 +902,7 @@ struct PreviewRam {
             int victim = -1;
             uint64_t biggest = 0;
             for (auto& kv : slots) {
-                if (kv.first == keep) continue;
+                if (kv.first == keep || kv.first == protect) continue;
                 if (kv.second.bytes > biggest) { biggest = kv.second.bytes; victim = kv.first; }
             }
             if (victim < 0) return false;
@@ -1045,7 +1046,7 @@ struct PreviewRam {
                     MarkDone(task.media, task.from, task.to);
                     return;
                 }
-                if (!MakeRoom(task.media, live.rgba.size())) { stalled = true; return; }
+                if (!MakeRoom(task.media, live.rgba.size(), task.protect)) { stalled = true; return; }
                 stalled = false;
                 std::vector<uint8_t> owned = live.rgba;
                 Push(task.media, pts, live.dw, live.dh, owned, task.gen);
@@ -1234,6 +1235,17 @@ struct PreviewRam {
             if (time < c.startTime || time >= c.startTime + c.duration) continue;
             if (c.track < frontTrack) { frontTrack = c.track; frontClip = i; }
         }
+        bool soonClip = false;
+        for (int i = 0; i < (int)clips.size(); i++) {
+            const Clip& c = clips[i];
+            if (c.track >= 3) continue;
+            if (c.mediaId < 0 || c.mediaId >= (int)media.size()) continue;
+            if (media[c.mediaId].type == "audio") continue;
+            if (IsSolidPath(media[c.mediaId].path)) continue;
+            if (c.startTime > time + 0.02f && c.startTime <= time + 8.0f) soonClip = true;
+        }
+        const float playAhead = soonClip ? 2.5f : 7.0f;
+        const float playSpan = soonClip ? 4.0f : 8.0f;
         for (int i = 0; i < (int)clips.size(); i++) {
             const Clip& c = clips[i];
             if (c.track >= 3) continue;
@@ -1252,28 +1264,39 @@ struct PreviewRam {
             bool full = image || est <= fullBudget;
             if (full) {
                 if (clipEnd < time - nearBehind || c.startTime > time + nearAhead) continue;
-            } else if (clipEnd < time - 1.0f || c.startTime > time + 7.0f) {
+            } else if (clipEnd < time - 1.0f || c.startTime > time + 8.0f) {
                 continue;
             }
             R r;
             r.media = c.mediaId;
             r.path = media[c.mediaId].path;
             r.image = image;
+            bool upcoming = time + 0.02f < c.startTime;
             if (full) {
                 r.a = image ? 0.0f : srcA;
                 r.b = image ? 0.05f : srcB;
+            } else if (upcoming) {
+                float visB = std::min(clipEnd, c.startTime + 5.0f);
+                r.a = std::max(0.0f, c.sourceOffset);
+                r.b = c.sourceOffset + (visB - c.startTime) * speed;
+                if (r.b > r.a + 5.0f) r.b = r.a + 5.0f;
+                if (media[c.mediaId].duration > 0.2f && r.b > media[c.mediaId].duration + 0.05f)
+                    r.b = media[c.mediaId].duration + 0.05f;
+                if (r.b < r.a + 0.04f) r.b = r.a + 0.04f;
             } else {
                 float visA = std::max(c.startTime, time - 1.0f);
-                float visB = std::min(clipEnd, time + 7.0f);
+                float visB = std::min(clipEnd, time + playAhead);
                 r.a = std::max(0.0f, c.sourceOffset + (visA - c.startTime) * speed);
                 r.b = c.sourceOffset + (visB - c.startTime) * speed;
-                if (r.b > r.a + 8.0f) r.b = r.a + 8.0f;
+                if (r.b > r.a + playSpan) r.b = r.a + playSpan;
                 if (media[c.mediaId].duration > 0.2f && r.b > media[c.mediaId].duration + 0.05f)
                     r.b = media[c.mediaId].duration + 0.05f;
                 if (r.b < r.a + 0.04f) r.b = r.a + 0.04f;
             }
-            if (time < c.startTime) r.rank = c.startTime - time;
-            else if (time > clipEnd) r.rank = time - clipEnd;
+            if (upcoming) {
+                float lead = c.startTime - time;
+                r.rank = lead <= 8.0f ? -0.5f + lead * 0.01f : lead;
+            } else if (time > clipEnd) r.rank = time - clipEnd;
             else r.rank = (i == frontClip) ? -1.0f : 0.0f;
             ranges.push_back(r);
         }
@@ -1283,7 +1306,8 @@ struct PreviewRam {
         });
         std::vector<R> merged;
         for (const R& r : ranges) {
-            if (!merged.empty() && merged.back().media == r.media && r.a <= merged.back().b + 0.20f) {
+            if (!merged.empty() && merged.back().media == r.media && r.a <= merged.back().b + 0.20f
+                && std::fabs(r.rank - merged.back().rank) < 0.4f) {
                 if (r.b > merged.back().b) merged.back().b = r.b;
                 if (r.rank < merged.back().rank) merged.back().rank = r.rank;
             } else merged.push_back(r);
@@ -1366,7 +1390,7 @@ struct PreviewRam {
             return Has(r.media, head) && Has(r.media, ahead);
         };
         for (int i = 0; i < (int)merged.size(); i++) {
-            if (merged[i].rank < 0.0f && nearReady(merged[i])) continue;
+            if (merged[i].rank < -0.75f && nearReady(merged[i])) continue;
             if (!Covered(merged[i].media, merged[i].a, merged[i].b)) { best = i; break; }
         }
         if (best < 0) { pct = merged.empty() ? 0 : 100; return; }
@@ -1388,9 +1412,23 @@ struct PreviewRam {
                 if (r.b >= af - 0.25f && r.a <= at + 0.25f) useful = true;
             }
             bool frontNeeds = false;
-            if (!merged.empty() && merged[0].rank < 0.0f && activeMedia != merged[0].media && !nearReady(merged[0]))
+            if (!merged.empty() && merged[0].rank < -0.75f && activeMedia != merged[0].media && !nearReady(merged[0]))
                 frontNeeds = true;
-            if (!useful || frontNeeds) gen.fetch_add(1);
+            bool soonNeeds = false;
+            if (!frontNeeds) {
+                int frontMedia = -1;
+                bool frontWarm = false;
+                for (const R& r : merged) {
+                    if (r.rank < -0.75f) { frontMedia = r.media; frontWarm = nearReady(r); break; }
+                }
+                if (frontWarm && activeMedia == frontMedia) {
+                    for (const R& r : merged) {
+                        if (r.rank < -0.75f || r.rank >= 0.0f) continue;
+                        if (!Covered(r.media, r.a, r.b)) { soonNeeds = true; break; }
+                    }
+                }
+            }
+            if (!useful || frontNeeds || soonNeeds) gen.fetch_add(1);
             return;
         }
         Task task;
@@ -1400,6 +1438,11 @@ struct PreviewRam {
         task.from = merged[best].a;
         task.to = merged[best].b;
         task.image = merged[best].image;
+        task.protect = -1;
+        if (merged[best].rank >= -0.75f && frontClip >= 0) {
+            int guardMedia = clips[frontClip].mediaId;
+            if (guardMedia != task.media) task.protect = guardMedia;
+        }
         {
             std::lock_guard<std::mutex> lk(mu);
             pending = task;
