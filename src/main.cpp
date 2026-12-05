@@ -23,6 +23,7 @@
 #include "overlay_fx.h"
 #include "fx_plate.h"
 #include "trans_plates.h"
+#include "mask_shapes.h"
 #include "rife.h"
 #include "asr.h"
 
@@ -3584,6 +3585,92 @@ static float MaskField(int kind, float px, float py) {
     return circ < box ? circ : box;
 }
 
+#ifdef _WIN32
+static bool DecodePlateRgba(const unsigned char* bytes, int nbytes, std::vector<unsigned char>& px, int& w, int& h);
+#endif
+
+static std::vector<uint8_t> gMaskCov[8];
+static int gMaskImgReady = 0;
+static GLuint gMaskAtlas = 0;
+
+static bool EnsureMaskImages() {
+    if (gMaskImgReady == 1) return true;
+    if (gMaskImgReady < 0) return false;
+    gMaskImgReady = -1;
+#ifdef _WIN32
+    for (int i = 0; i < 8; i++) {
+        int n = 0;
+        const unsigned char* bytes = MaskShapePng(i, &n);
+        std::vector<unsigned char> px;
+        int w = 0, h = 0;
+        if (!bytes || n < 32 || !DecodePlateRgba(bytes, n, px, w, h) || w < 8 || h < 8) return false;
+        gMaskCov[i].assign(256 * 256, 0);
+        for (int y = 0; y < 256; y++) {
+            int sy = y * (h - 1) / 255;
+            for (int x = 0; x < 256; x++) {
+                int sx = x * (w - 1) / 255;
+                gMaskCov[i][y * 256 + x] = px[((size_t)sy * w + sx) * 4 + 3];
+            }
+        }
+    }
+    gMaskImgReady = 1;
+    return true;
+#else
+    return false;
+#endif
+}
+
+static float ShapeCover(int kind, float su, float sv) {
+    if (kind < 0 || kind > 7) kind = 0;
+    if (su < 0.0f || su > 1.0f || sv < 0.0f || sv > 1.0f) return 0.0f;
+    if (!EnsureMaskImages() || gMaskCov[kind].size() < 256 * 256) return -1.0f;
+    float x = su * 255.0f;
+    float y = sv * 255.0f;
+    int x0 = (int)x;
+    int y0 = (int)y;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x0 > 254) x0 = 254;
+    if (y0 > 254) y0 = 254;
+    float tx = x - (float)x0;
+    float ty = y - (float)y0;
+    const uint8_t* s = gMaskCov[kind].data();
+    float a = s[y0 * 256 + x0];
+    float b = s[y0 * 256 + x0 + 1];
+    float c = s[(y0 + 1) * 256 + x0];
+    float d = s[(y0 + 1) * 256 + x0 + 1];
+    float ab = a + (b - a) * tx;
+    float cd = c + (d - c) * tx;
+    return (ab + (cd - ab) * ty) / 255.0f;
+}
+
+static GLuint MaskAtlasTex() {
+    if (gMaskAtlas) return gMaskAtlas;
+    if (!EnsureMaskImages()) return 0;
+    std::vector<uint8_t> rgba((size_t)1024 * 512 * 4, 0);
+    for (int k = 0; k < 8; k++) {
+        int col = k % 4;
+        int row = k / 4;
+        for (int y = 0; y < 256; y++) {
+            for (int x = 0; x < 256; x++) {
+                uint8_t a = gMaskCov[k][y * 256 + x];
+                uint8_t* p = rgba.data() + (((size_t)(row * 256 + y) * 1024 + (col * 256 + x)) * 4);
+                p[0] = p[1] = p[2] = 255;
+                p[3] = a;
+            }
+        }
+    }
+    glGenTextures(1, &gMaskAtlas);
+    glBindTexture(GL_TEXTURE_2D, gMaskAtlas);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1024, 512, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    return gMaskAtlas;
+}
+
 static float OneMaskCover(const ClipMask& m, float u, float v) {
     float aspect = m.aspect;
     if (aspect < 0.15f) aspect = 0.15f;
@@ -3591,6 +3678,26 @@ static float OneMaskCover(const ClipMask& m, float u, float v) {
     float sz = m.size < 0.04f ? 0.04f : m.size;
     float px = (u - (0.5f + m.x * 0.5f)) / (sz * aspect);
     float py = (v - (0.5f + m.y * 0.5f)) / sz;
+    float su = px * 0.5f + 0.5f;
+    float sv = py * 0.5f + 0.5f;
+    float sample = ShapeCover(m.kind, su, sv);
+    if (sample >= 0.0f) {
+        float feather = m.feather;
+        if (feather < 0.0f) feather = 0.0f;
+        if (feather > 0.45f) feather = 0.45f;
+        if (feather > 0.012f) {
+            float r = feather * 0.14f;
+            float acc = sample;
+            acc += std::max(0.0f, ShapeCover(m.kind, su + r, sv));
+            acc += std::max(0.0f, ShapeCover(m.kind, su - r, sv));
+            acc += std::max(0.0f, ShapeCover(m.kind, su, sv + r));
+            acc += std::max(0.0f, ShapeCover(m.kind, su, sv - r));
+            sample = acc / 5.0f;
+        }
+        if (sample < 0.0f) sample = 0.0f;
+        if (sample > 1.0f) sample = 1.0f;
+        return sample;
+    }
     float feather = m.feather;
     if (feather < 0.004f) feather = 0.004f;
     if (feather > 0.6f) feather = 0.6f;
@@ -7984,7 +8091,7 @@ static bool BindGrade(const BusSegment& s, int tw, int th, float alpha) {
 
 static GLuint maskProgram = 0;
 static int maskReady = 0;
-static int mTex = -1, mTexel = -1, mAlpha = -1, mBlur = -1, mN = -1;
+static int mTex = -1, mShape = -1, mTexel = -1, mAlpha = -1, mBlur = -1, mN = -1;
 static int mLight = -1, mContrast = -1, mWarm = -1, mTint = -1, mSat = -1, mShadow = -1, mGrain = -1, mSharp = -1, mTime = -1;
 static int mK[4] = {-1, -1, -1, -1};
 static int mX[4] = {-1, -1, -1, -1};
@@ -8007,6 +8114,7 @@ static bool EnsureMask() {
         "#version 130\n"
         "varying vec2 vUV;\n"
         "uniform sampler2D tex;\n"
+        "uniform sampler2D shape;\n"
         "uniform vec2 texel;\n"
         "uniform float alpha, blur, mN;\n"
         "uniform float light, contrast, warmth, tint, sat, shadow, grain, sharp, time;\n"
@@ -8014,35 +8122,21 @@ static bool EnsureMask() {
         "uniform float k1, x1, y1, s1, a1, f1;\n"
         "uniform float k2, x2, y2, s2, a2, f2;\n"
         "uniform float k3, x3, y3, s3, a3, f3;\n"
-        "float sdBox(vec2 p, vec2 b) {\n"
-        "    vec2 d = abs(p) - b;\n"
-        "    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);\n"
-        "}\n"
-        "float field(float kind, vec2 p) {\n"
-        "    if (kind < 0.5) return length(p) - 1.0;\n"
-        "    if (kind < 1.5) {\n"
-        "        p.x = abs(p.x) * 0.95; p.y = -p.y * 1.05;\n"
-        "        if (p.y + p.x > 1.0) return length(p - vec2(0.25, 0.75)) - 0.353553;\n"
-        "        float d1 = dot(p - vec2(0.0, 1.0), p - vec2(0.0, 1.0));\n"
-        "        float mx = 0.5 * max(p.x + p.y, 0.0);\n"
-        "        vec2 q = p - vec2(mx);\n"
-        "        float d = sqrt(min(d1, dot(q, q)));\n"
-        "        return p.x < p.y ? -d : d;\n"
-        "    }\n"
-        "    if (kind < 2.5) return sdBox(p, vec2(1.45, 0.32));\n"
-        "    if (kind < 3.5) return abs(p.x) + abs(p.y) - 1.05;\n"
-        "    if (kind < 4.5) return length(p) - (0.58 + 0.42 * cos((atan(p.y, p.x) + 1.5707963) * 5.0));\n"
-        "    if (kind < 5.5) return sdBox(p, vec2(0.78, 0.62)) - 0.18;\n"
-        "    if (kind < 6.5) return sdBox(p, vec2(0.28, 1.35));\n"
-        "    float circ = length(vec2(p.x, min(p.y, 0.0))) - 0.92;\n"
-        "    float box = sdBox(p - vec2(0.0, 0.35), vec2(0.92, 0.42));\n"
-        "    return min(circ, box);\n"
+        "float shapeCov(float kind, float su, float sv) {\n"
+        "    if (su < 0.0 || su > 1.0 || sv < 0.0 || sv > 1.0) return 0.0;\n"
+        "    float col = mod(floor(kind + 0.5), 4.0);\n"
+        "    float row = floor(floor(kind + 0.5) / 4.0);\n"
+        "    return texture2D(shape, vec2((col + su) / 4.0, (row + sv) / 2.0)).a;\n"
         "}\n"
         "float one(float k, float x, float y, float sz, float asp, float fe) {\n"
         "    float px = (vUV.x - (0.5 + x * 0.5)) / max(0.02, sz * max(0.15, asp));\n"
         "    float py = (vUV.y - (0.5 + y * 0.5)) / max(0.02, sz);\n"
-        "    float feather = clamp(fe, 0.004, 0.6);\n"
-        "    return 1.0 - smoothstep(-feather, feather, field(k, vec2(px, py)));\n"
+        "    float su = px * 0.5 + 0.5;\n"
+        "    float sv = py * 0.5 + 0.5;\n"
+        "    float c = shapeCov(k, su, sv);\n"
+        "    float r = clamp(fe, 0.0, 0.45) * 0.14;\n"
+        "    if (r > 0.004) c = (c + shapeCov(k, su + r, sv) + shapeCov(k, su - r, sv) + shapeCov(k, su, sv + r) + shapeCov(k, su, sv - r)) * 0.2;\n"
+        "    return clamp(c, 0.0, 1.0);\n"
         "}\n"
         "void main() {\n"
         "    vec3 acc = vec3(0.0);\n"
@@ -8103,6 +8197,7 @@ static bool EnsureMask() {
     if (pDeleteShader) { pDeleteShader(vert); pDeleteShader(frag); }
     if (!ok) { maskProgram = 0; return false; }
     mTex = pGetUniform(maskProgram, "tex");
+    mShape = pGetUniform(maskProgram, "shape");
     mTexel = pGetUniform(maskProgram, "texel");
     mAlpha = pGetUniform(maskProgram, "alpha");
     mBlur = pGetUniform(maskProgram, "blur");
@@ -8134,14 +8229,28 @@ static bool EnsureMask() {
     return true;
 }
 
+typedef void (APIENTRY *PFN_glActiveTexture_t)(unsigned int);
+static PFN_glActiveTexture_t pActiveTex = nullptr;
+
+static void BindShapeUnit() {
+    if (!pActiveTex) pActiveTex = (PFN_glActiveTexture_t)SDL_GL_GetProcAddress("glActiveTexture");
+    GLuint atlas = MaskAtlasTex();
+    if (!atlas || !pActiveTex) return;
+    pActiveTex(0x84C1);
+    glBindTexture(GL_TEXTURE_2D, atlas);
+    pActiveTex(0x84C0);
+}
+
 static bool BindMask(const ClipMask* masks, int n, int tw, int th, float alpha) {
-    if (!masks || n < 1 || !EnsureMask()) return false;
+    if (!masks || n < 1 || !EnsureMask() || !MaskAtlasTex()) return false;
     if (n > 4) n = 4;
     float blur = 0.0f;
     for (int i = 0; i < n; i++) if (masks[i].blur > blur) blur = masks[i].blur;
     const BusSegment* g = activeGrade;
     pglUseProgram(maskProgram);
     if (mTex >= 0) pUniform1i(mTex, 0);
+    if (mShape >= 0) pUniform1i(mShape, 1);
+    BindShapeUnit();
     if (mTexel >= 0) pUniform2f(mTexel, tw > 0 ? 1.0f / (float)tw : 0.0f, th > 0 ? 1.0f / (float)th : 0.0f);
     if (mAlpha >= 0) pUniform1f(mAlpha, alpha);
     if (mBlur >= 0) pUniform1f(mBlur, blur);
@@ -8165,6 +8274,94 @@ static bool BindMask(const ClipMask* masks, int n, int tw, int th, float alpha) 
         if (mF[i] >= 0) pUniform1f(mF[i], m.feather);
     }
     return true;
+}
+
+static GLuint shapeMark = 0;
+static int shapeMarkReady = 0;
+static int smShape = -1, smKind = -1, smX = -1, smY = -1, smS = -1, smA = -1, smF = -1, smMode = -1;
+
+static bool EnsureShapeMark() {
+    if (shapeMarkReady == 1) return shapeMark != 0;
+    if (shapeMarkReady < 0) return false;
+    shapeMarkReady = -1;
+    if (!EnsureMask() && !pCreateShader) return false;
+    if (!pCreateShader) return false;
+    const char* vs =
+        "#version 130\n"
+        "varying vec2 vUV;\n"
+        "void main(){ gl_Position = ftransform(); vUV = gl_MultiTexCoord0.xy; }\n";
+    const char* fs =
+        "#version 130\n"
+        "varying vec2 vUV;\n"
+        "uniform sampler2D shape;\n"
+        "uniform float kind, mx, my, sz, asp, fe, mode;\n"
+        "float shapeCov(float su, float sv) {\n"
+        "    if (su < 0.0 || su > 1.0 || sv < 0.0 || sv > 1.0) return 0.0;\n"
+        "    float col = mod(floor(kind + 0.5), 4.0);\n"
+        "    float row = floor(floor(kind + 0.5) / 4.0);\n"
+        "    return texture2D(shape, vec2((col + su) / 4.0, (row + sv) / 2.0)).a;\n"
+        "}\n"
+        "void main() {\n"
+        "    float px = (vUV.x - (0.5 + mx * 0.5)) / max(0.02, sz * max(0.15, asp));\n"
+        "    float py = (vUV.y - (0.5 + my * 0.5)) / max(0.02, sz);\n"
+        "    float su = px * 0.5 + 0.5;\n"
+        "    float sv = py * 0.5 + 0.5;\n"
+        "    float c = shapeCov(su, sv);\n"
+        "    float r = clamp(fe, 0.0, 0.45) * 0.14;\n"
+        "    if (r > 0.004) c = (c + shapeCov(su + r, sv) + shapeCov(su - r, sv) + shapeCov(su, sv + r) + shapeCov(su, sv - r)) * 0.2;\n"
+        "    if (mode < 0.5) {\n"
+        "        if (c < 0.42) discard;\n"
+        "        gl_FragColor = vec4(1.0);\n"
+        "    } else {\n"
+        "        gl_FragColor = vec4(1.0, 1.0, 1.0, clamp(c, 0.0, 1.0) * 0.42);\n"
+        "    }\n"
+        "}\n";
+    unsigned int vert = 0, frag = 0;
+    if (!CompileStage(0x8B31, vs, vert) || !CompileStage(0x8B30, fs, frag)) {
+        if (pDeleteShader) {
+            if (vert) pDeleteShader(vert);
+            if (frag) pDeleteShader(frag);
+        }
+        return false;
+    }
+    shapeMark = pCreateProgram();
+    pAttachShader(shapeMark, vert);
+    pAttachShader(shapeMark, frag);
+    pLinkProgram(shapeMark);
+    int ok = 0;
+    pGetProgramiv(shapeMark, 0x8B82, &ok);
+    if (pDeleteShader) { pDeleteShader(vert); pDeleteShader(frag); }
+    if (!ok) { shapeMark = 0; return false; }
+    smShape = pGetUniform(shapeMark, "shape");
+    smKind = pGetUniform(shapeMark, "kind");
+    smX = pGetUniform(shapeMark, "mx");
+    smY = pGetUniform(shapeMark, "my");
+    smS = pGetUniform(shapeMark, "sz");
+    smA = pGetUniform(shapeMark, "asp");
+    smF = pGetUniform(shapeMark, "fe");
+    smMode = pGetUniform(shapeMark, "mode");
+    shapeMarkReady = 1;
+    return true;
+}
+
+static void DrawShapeMark(const ImVec2 q[4], const ClipMask& m, float mode) {
+    if (!EnsureShapeMark() || !MaskAtlasTex()) return;
+    pglUseProgram(shapeMark);
+    if (smShape >= 0) pUniform1i(smShape, 1);
+    BindShapeUnit();
+    if (smKind >= 0) pUniform1f(smKind, (float)m.kind);
+    if (smX >= 0) pUniform1f(smX, m.x);
+    if (smY >= 0) pUniform1f(smY, m.y);
+    if (smS >= 0) pUniform1f(smS, m.size);
+    if (smA >= 0) pUniform1f(smA, m.aspect);
+    if (smF >= 0) pUniform1f(smF, m.feather);
+    if (smMode >= 0) pUniform1f(smMode, mode);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 0); glVertex2f(q[0].x, q[0].y);
+    glTexCoord2f(1, 0); glVertex2f(q[1].x, q[1].y);
+    glTexCoord2f(1, 1); glVertex2f(q[2].x, q[2].y);
+    glTexCoord2f(0, 1); glVertex2f(q[3].x, q[3].y);
+    glEnd();
 }
 
 static GLuint keyProgram = 0;
@@ -8248,14 +8445,14 @@ static void PictureCorners(ImVec2 a, ImVec2 b, float ox, float oy, float scale, 
 
 static const char* MaskName(int kind) {
     switch (kind) {
-    case 0: return "Circle";
-    case 1: return "Heart";
-    case 2: return "Bar";
-    case 3: return "Diamond";
-    case 4: return "Star";
-    case 5: return "Window";
-    case 6: return "Stripe";
-    case 7: return "Arch";
+    case 0: return "Heart";
+    case 1: return "Star";
+    case 2: return "Egg";
+    case 3: return "Cat";
+    case 4: return "Dog";
+    case 5: return "Elephant";
+    case 6: return "Gazelle";
+    case 7: return "Kangaroo";
     default: return "Mask";
     }
 }
@@ -8264,11 +8461,9 @@ static void MaskDefaults(ClipMask& m, int kind) {
     m = ClipMask();
     if (kind < 0 || kind > 7) kind = 0;
     m.kind = kind;
-    m.size = 0.55f;
+    m.size = 0.46f;
     m.aspect = 1.0f;
-    m.feather = 0.06f;
-    if (kind == 2) { m.aspect = 2.4f; m.size = 0.72f; }
-    if (kind == 6) { m.aspect = 0.42f; m.size = 0.7f; }
+    m.feather = 0.02f;
 }
 
 static void DrawMaskGuides(ImVec2 view0, ImVec2 view1) {
@@ -8280,15 +8475,6 @@ static void DrawMaskGuides(ImVec2 view0, ImVec2 view1) {
     FitAspectBox(view0, view1, ClipPixelAspect(maskClip), boxA, boxB);
     float ox = c.gsX, oy = c.gsY, sc = c.gsScale, asp = c.gsAspect, rot = c.gsRot, cover = 1.0f;
     PoseClip(c, currentTime, ox, oy, sc, asp, rot, cover);
-    float pw = std::max(1.0f, boxB.x - boxA.x);
-    float ph = std::max(1.0f, boxB.y - boxA.y);
-    if (asp < 0.05f) asp = 1.0f;
-    float cx = (boxA.x + boxB.x) * 0.5f + ox * pw * 0.5f;
-    float cy = (boxA.y + boxB.y) * 0.5f + oy * ph * 0.5f;
-    float hw = pw * 0.5f * sc * asp;
-    float hh = ph * 0.5f * sc;
-    float rad = rot * 0.01745329252f;
-    float cs = cosf(rad), sn = sinf(rad);
     if (pglUseProgram) pglUseProgram(0);
     glDisable(GL_TEXTURE_2D);
     glDisable(GL_DEPTH_TEST);
@@ -8304,31 +8490,10 @@ static void DrawMaskGuides(ImVec2 view0, ImVec2 view1) {
     glLoadIdentity();
     int n = (int)c.masks.size();
     if (n > 4) n = 4;
-    for (int mi = 0; mi < n; mi++) {
-        const ClipMask& m = c.masks[mi];
-        float aspect = m.aspect < 0.15f ? 0.15f : m.aspect;
-        float sz = m.size < 0.04f ? 0.04f : m.size;
-        bool hot = mi == maskWhich;
-        glColor4f(1.0f, 1.0f, 1.0f, hot ? 0.95f : 0.45f);
-        glBegin(GL_LINE_LOOP);
-        float originY = MaskField(m.kind, 0.0f, 0.0f) < 0.0f ? 0.0f : -0.25f;
-        for (int s = 0; s < 64; s++) {
-            float ang = (float)s / 64.0f * 6.2831853f;
-            float dx = cosf(ang), dy = sinf(ang);
-            float lo = 0.0f, hi = 2.6f;
-            for (int k = 0; k < 9; k++) {
-                float mid = (lo + hi) * 0.5f;
-                if (MaskField(m.kind, dx * mid, originY + dy * mid) < 0.0f) lo = mid;
-                else hi = mid;
-            }
-            float u = dx * lo * (sz * aspect) + (0.5f + m.x * 0.5f);
-            float v = (originY + dy * lo) * sz + (0.5f + m.y * 0.5f);
-            float lx = (u - 0.5f) * hw * 2.0f;
-            float ly = (v - 0.5f) * hh * 2.0f;
-            glVertex2f(cx + lx * cs - ly * sn, cy + lx * sn + ly * cs);
-        }
-        glEnd();
-    }
+    ImVec2 q[4];
+    PictureCorners(boxA, boxB, ox, oy, sc, asp, rot, q);
+    for (int mi = 0; mi < n; mi++) DrawShapeMark(q, c.masks[mi], 1.0f);
+    if (pglUseProgram) pglUseProgram(0);
     glColor4f(1.f, 1.f, 1.f, 1.f);
     glPopMatrix();
     glMatrixMode(GL_PROJECTION);
@@ -8358,59 +8523,6 @@ static bool SaveViewTex(int rx, int gy, int rw, int rh) {
     return true;
 }
 
-static bool EmitMaskFans(int clip, ImVec2 view0, ImVec2 view1) {
-    if (clip < 0 || clip >= (int)clips.size() || clips[clip].masks.empty()) return false;
-    const Clip& c = clips[clip];
-    ImVec2 boxA, boxB;
-    FitAspectBox(view0, view1, ClipPixelAspect(clip), boxA, boxB);
-    float ox = c.gsX, oy = c.gsY, sc = c.gsScale, asp = c.gsAspect, rot = c.gsRot, cover = 1.0f;
-    PoseClip(c, currentTime, ox, oy, sc, asp, rot, cover);
-    float pw = std::max(1.0f, boxB.x - boxA.x);
-    float ph = std::max(1.0f, boxB.y - boxA.y);
-    if (asp < 0.05f) asp = 1.0f;
-    float cx = (boxA.x + boxB.x) * 0.5f + ox * pw * 0.5f;
-    float cy = (boxA.y + boxB.y) * 0.5f + oy * ph * 0.5f;
-    float hw = pw * 0.5f * sc * asp;
-    float hh = ph * 0.5f * sc;
-    if (hw < 1.0f || hh < 1.0f) return false;
-    float rad = rot * 0.01745329252f;
-    float cs = cosf(rad), sn = sinf(rad);
-    int n = (int)c.masks.size();
-    if (n > 4) n = 4;
-    for (int mi = 0; mi < n; mi++) {
-        const ClipMask& m = c.masks[mi];
-        float aspect = m.aspect < 0.15f ? 0.15f : m.aspect;
-        float sz = m.size < 0.04f ? 0.04f : m.size;
-        float originY = MaskField(m.kind, 0.0f, 0.0f) < 0.0f ? 0.0f : -0.25f;
-        auto screenAt = [&](float px, float py, float& sx, float& sy) {
-            float u = px * (sz * aspect) + (0.5f + m.x * 0.5f);
-            float v = py * sz + (0.5f + m.y * 0.5f);
-            float lx = (u - 0.5f) * hw * 2.0f;
-            float ly = (v - 0.5f) * hh * 2.0f;
-            sx = cx + lx * cs - ly * sn;
-            sy = cy + lx * sn + ly * cs;
-        };
-        float hx, hy;
-        screenAt(0.0f, originY, hx, hy);
-        glBegin(GL_TRIANGLE_FAN);
-        glVertex2f(hx, hy);
-        for (int s = 0; s <= 64; s++) {
-            float ang = (float)(s % 64) / 64.0f * 6.2831853f;
-            float dx = cosf(ang), dy = sinf(ang);
-            float lo = 0.0f, hi = 2.6f;
-            for (int k = 0; k < 9; k++) {
-                float mid = (lo + hi) * 0.5f;
-                if (MaskField(m.kind, dx * mid, originY + dy * mid) < 0.0f) lo = mid;
-                else hi = mid;
-            }
-            float sx, sy;
-            screenAt(dx * lo, originY + dy * lo, sx, sy);
-            glVertex2f(sx, sy);
-        }
-        glEnd();
-    }
-    return true;
-}
 
 static void RestoreViewOutside(int rx, int ry, int rw, int rh, int gy, int screenW, int screenH, const ImVec2 q[4], int maskClip = -1, ImVec2 view0 = ImVec2(0, 0), ImVec2 view1 = ImVec2(0, 0)) {
     if (!gFxKeep || rw < 2 || rh < 2) return;
@@ -8431,7 +8543,14 @@ static void RestoreViewOutside(int rx, int ry, int rw, int rh, int gy, int scree
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glLoadIdentity();
-    bool masked = EmitMaskFans(maskClip, view0, view1);
+    bool masked = false;
+    if (maskClip >= 0 && maskClip < (int)clips.size() && !clips[maskClip].masks.empty() && EnsureShapeMark()) {
+        int n = (int)clips[maskClip].masks.size();
+        if (n > 4) n = 4;
+        for (int i = 0; i < n; i++) DrawShapeMark(q, clips[maskClip].masks[i], 0.0f);
+        if (pglUseProgram) pglUseProgram(0);
+        masked = true;
+    }
     if (!masked) {
         glBegin(GL_QUADS);
         glVertex2f(q[0].x, q[0].y);
@@ -15023,30 +15142,11 @@ int main(int argc, char* argv[]) {
                 ImVec2 p0 = ImGui::GetItemRectMin();
                 ImVec2 p1 = ImGui::GetItemRectMax();
                 dl->AddRectFilled(p0, p1, IM_COL32(16, 16, 20, 255), 2.0f);
-                ImVec2 c((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
-                float rx = (p1.x - p0.x) * 0.28f;
-                float ry = (p1.y - p0.y) * 0.32f;
-                ImU32 col = IM_COL32(236, 236, 240, 255);
-                if (kind == 0) dl->AddCircleFilled(c, rx, col, 32);
-                else if (kind == 1) {
-                    dl->AddCircleFilled(ImVec2(c.x - rx * 0.45f, c.y - ry * 0.25f), rx * 0.52f, col, 16);
-                    dl->AddCircleFilled(ImVec2(c.x + rx * 0.45f, c.y - ry * 0.25f), rx * 0.52f, col, 16);
-                    dl->AddTriangleFilled(ImVec2(c.x - rx, c.y), ImVec2(c.x + rx, c.y), ImVec2(c.x, c.y + ry), col);
-                } else if (kind == 2) dl->AddRectFilled(ImVec2(c.x - rx * 1.3f, c.y - ry * 0.28f), ImVec2(c.x + rx * 1.3f, c.y + ry * 0.28f), col, 4.0f);
-                else if (kind == 3) {
-                    dl->AddQuadFilled(ImVec2(c.x, c.y - ry), ImVec2(c.x + rx, c.y), ImVec2(c.x, c.y + ry), ImVec2(c.x - rx, c.y), col);
-                } else if (kind == 4) {
-                    dl->AddCircleFilled(c, rx * 0.35f, col, 12);
-                    for (int s = 0; s < 5; s++) {
-                        float a = -1.5708f + s * 6.28318f / 5.0f;
-                        dl->AddTriangleFilled(c, ImVec2(c.x + cosf(a - 0.25f) * rx * 0.45f, c.y + sinf(a - 0.25f) * ry * 0.45f),
-                                              ImVec2(c.x + cosf(a) * rx, c.y + sinf(a) * ry), col);
-                    }
-                } else if (kind == 5) dl->AddRectFilled(ImVec2(c.x - rx, c.y - ry * 0.8f), ImVec2(c.x + rx, c.y + ry * 0.8f), col, 8.0f);
-                else if (kind == 6) dl->AddRectFilled(ImVec2(c.x - rx * 0.28f, c.y - ry), ImVec2(c.x + rx * 0.28f, c.y + ry), col, 3.0f);
-                else {
-                    dl->AddCircleFilled(c, rx, col, 24);
-                    dl->AddRectFilled(ImVec2(c.x - rx, c.y), ImVec2(c.x + rx, c.y + ry), col);
+                GLuint atlas = MaskAtlasTex();
+                if (atlas) {
+                    float u0 = (kind % 4) * 0.25f;
+                    float v0 = (kind / 4) * 0.5f;
+                    dl->AddImage((ImTextureID)(intptr_t)atlas, p0, p1, ImVec2(u0, v0), ImVec2(u0 + 0.25f, v0 + 0.5f));
                 }
                 dl->AddRect(p0, p1, IM_COL32(90, 90, 100, 255), 2.0f);
                 ImGui::TextUnformatted(MaskName(kind));
