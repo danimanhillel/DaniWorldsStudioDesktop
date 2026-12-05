@@ -105,6 +105,8 @@ struct ClipMask {
     float aspect = 1.0f;
     float feather = 0.06f;
     float blur = 0.0f;
+    float border = 0.0f;
+    float borderOp = 1.0f;
 };
 
 struct Clip {
@@ -3684,14 +3686,15 @@ static float OneMaskCover(const ClipMask& m, float u, float v) {
     float py = (v - (0.5f + m.y * 0.5f)) / sz;
     float su = px * 0.5f + 0.5f;
     float sv = py * 0.5f + 0.5f;
-    float sample = ShapeCover(m.kind, su, sv);
-    if (sample >= 0.0f) {
+    float base = ShapeCover(m.kind, su, sv);
+    if (base >= 0.0f) {
         float feather = m.feather;
         if (feather < 0.0f) feather = 0.0f;
         if (feather > 0.45f) feather = 0.45f;
+        float sample = base;
         if (feather > 0.012f) {
             float r = feather * 0.14f;
-            float acc = sample;
+            float acc = base;
             acc += std::max(0.0f, ShapeCover(m.kind, su + r, sv));
             acc += std::max(0.0f, ShapeCover(m.kind, su - r, sv));
             acc += std::max(0.0f, ShapeCover(m.kind, su, sv + r));
@@ -3700,12 +3703,46 @@ static float OneMaskCover(const ClipMask& m, float u, float v) {
         }
         if (sample < 0.0f) sample = 0.0f;
         if (sample > 1.0f) sample = 1.0f;
-        return sample;
+        float rad = feather * 0.14f;
+        if (m.border > rad) rad = m.border * 0.30f;
+        float skirt = sample;
+        if (rad > 0.004f) {
+            float acc = base;
+            acc += std::max(0.0f, ShapeCover(m.kind, su + rad, sv));
+            acc += std::max(0.0f, ShapeCover(m.kind, su - rad, sv));
+            acc += std::max(0.0f, ShapeCover(m.kind, su, sv + rad));
+            acc += std::max(0.0f, ShapeCover(m.kind, su, sv - rad));
+            float d = rad * 0.7071f;
+            acc += std::max(0.0f, ShapeCover(m.kind, su + d, sv + d));
+            acc += std::max(0.0f, ShapeCover(m.kind, su - d, sv + d));
+            acc += std::max(0.0f, ShapeCover(m.kind, su + d, sv - d));
+            acc += std::max(0.0f, ShapeCover(m.kind, su - d, sv - d));
+            skirt = acc / 9.0f;
+        }
+        float op = m.borderOp;
+        if (op < 0.0f) op = 0.0f;
+        if (op > 1.0f) op = 1.0f;
+        float g = MaskSmooth(0.02f, 0.98f, skirt);
+        float core = MaskSmooth(0.78f, 0.98f, sample);
+        float cover = core > g * op ? core : g * op;
+        if (cover < 0.0f) cover = 0.0f;
+        if (cover > 1.0f) cover = 1.0f;
+        return cover;
     }
     float feather = m.feather;
+    if (m.border > feather) feather = m.border * 0.85f;
     if (feather < 0.004f) feather = 0.004f;
     if (feather > 0.6f) feather = 0.6f;
-    return 1.0f - MaskSmooth(-feather, feather, MaskField(m.kind, px, py));
+    float field = 1.0f - MaskSmooth(-feather, feather, MaskField(m.kind, px, py));
+    float op = m.borderOp;
+    if (op < 0.0f) op = 0.0f;
+    if (op > 1.0f) op = 1.0f;
+    float g = MaskSmooth(0.02f, 0.98f, field);
+    float core = MaskSmooth(0.78f, 0.98f, field);
+    float cover = core > g * op ? core : g * op;
+    if (cover < 0.0f) cover = 0.0f;
+    if (cover > 1.0f) cover = 1.0f;
+    return cover;
 }
 
 static float MaskCoverAt(const Clip* place, float u, float v) {
@@ -8103,6 +8140,8 @@ static int mY[4] = {-1, -1, -1, -1};
 static int mS[4] = {-1, -1, -1, -1};
 static int mA[4] = {-1, -1, -1, -1};
 static int mF[4] = {-1, -1, -1, -1};
+static int mB[4] = {-1, -1, -1, -1};
+static int mO[4] = {-1, -1, -1, -1};
 
 static bool EnsureMask() {
     if (maskReady == 1) return maskProgram != 0;
@@ -8122,25 +8161,40 @@ static bool EnsureMask() {
         "uniform vec2 texel;\n"
         "uniform float alpha, blur, mN;\n"
         "uniform float light, contrast, warmth, tint, sat, shadow, grain, sharp, time;\n"
-        "uniform float k0, x0, y0, s0, a0, f0;\n"
-        "uniform float k1, x1, y1, s1, a1, f1;\n"
-        "uniform float k2, x2, y2, s2, a2, f2;\n"
-        "uniform float k3, x3, y3, s3, a3, f3;\n"
+        "uniform float k0, x0, y0, s0, a0, f0, b0, o0;\n"
+        "uniform float k1, x1, y1, s1, a1, f1, b1, o1;\n"
+        "uniform float k2, x2, y2, s2, a2, f2, b2, o2;\n"
+        "uniform float k3, x3, y3, s3, a3, f3, b3, o3;\n"
         "float shapeCov(float kind, float su, float sv) {\n"
         "    if (su < 0.0 || su > 1.0 || sv < 0.0 || sv > 1.0) return 0.0;\n"
         "    float col = mod(floor(kind + 0.5), 8.0);\n"
         "    float row = floor(floor(kind + 0.5) / 8.0);\n"
         "    return texture2D(shape, vec2((col + su) / 8.0, (row + sv) / 4.0)).a;\n"
         "}\n"
-        "float one(float k, float x, float y, float sz, float asp, float fe) {\n"
+        "float shapeSoft(float k, float su, float sv, float rad) {\n"
+        "    float acc = shapeCov(k, su, sv);\n"
+        "    if (rad <= 0.0008) return acc;\n"
+        "    acc += shapeCov(k, su + rad, sv) + shapeCov(k, su - rad, sv);\n"
+        "    acc += shapeCov(k, su, sv + rad) + shapeCov(k, su, sv - rad);\n"
+        "    float d = rad * 0.7071;\n"
+        "    acc += shapeCov(k, su + d, sv + d) + shapeCov(k, su - d, sv + d);\n"
+        "    acc += shapeCov(k, su + d, sv - d) + shapeCov(k, su - d, sv - d);\n"
+        "    return acc * 0.111111;\n"
+        "}\n"
+        "float one(float k, float x, float y, float sz, float asp, float fe, float bd, float bo) {\n"
         "    float px = (vUV.x - (0.5 + x * 0.5)) / max(0.02, sz * max(0.15, asp));\n"
         "    float py = (vUV.y - (0.5 + y * 0.5)) / max(0.02, sz);\n"
         "    float su = px * 0.5 + 0.5;\n"
         "    float sv = py * 0.5 + 0.5;\n"
         "    float c = shapeCov(k, su, sv);\n"
-        "    float r = clamp(fe, 0.0, 0.45) * 0.14;\n"
-        "    if (r > 0.004) c = (c + shapeCov(k, su + r, sv) + shapeCov(k, su - r, sv) + shapeCov(k, su, sv + r) + shapeCov(k, su, sv - r)) * 0.2;\n"
-        "    return clamp(c, 0.0, 1.0);\n"
+        "    float fr = clamp(fe, 0.0, 0.45) * 0.14;\n"
+        "    if (fr > 0.004) c = (c + shapeCov(k, su + fr, sv) + shapeCov(k, su - fr, sv) + shapeCov(k, su, sv + fr) + shapeCov(k, su, sv - fr)) * 0.2;\n"
+        "    c = clamp(c, 0.0, 1.0);\n"
+        "    float rad = max(fr, clamp(bd, 0.0, 1.0) * 0.30);\n"
+        "    float skirt = rad > 0.004 ? shapeSoft(k, su, sv, rad) : c;\n"
+        "    float g = smoothstep(0.02, 0.98, skirt);\n"
+        "    float core = smoothstep(0.78, 0.98, c);\n"
+        "    return clamp(max(core, g * clamp(bo, 0.0, 1.0)), 0.0, 1.0);\n"
         "}\n"
         "void main() {\n"
         "    vec3 acc = vec3(0.0);\n"
@@ -8177,10 +8231,10 @@ static bool EnsureMask() {
         "    }\n"
         "    c.rgb = clamp(c.rgb, 0.0, 1.0);\n"
         "    float cover = 0.0;\n"
-        "    if (mN > 0.5) cover = max(cover, one(k0, x0, y0, s0, a0, f0));\n"
-        "    if (mN > 1.5) cover = max(cover, one(k1, x1, y1, s1, a1, f1));\n"
-        "    if (mN > 2.5) cover = max(cover, one(k2, x2, y2, s2, a2, f2));\n"
-        "    if (mN > 3.5) cover = max(cover, one(k3, x3, y3, s3, a3, f3));\n"
+        "    if (mN > 0.5) cover = max(cover, one(k0, x0, y0, s0, a0, f0, b0, o0));\n"
+        "    if (mN > 1.5) cover = max(cover, one(k1, x1, y1, s1, a1, f1, b1, o1));\n"
+        "    if (mN > 2.5) cover = max(cover, one(k2, x2, y2, s2, a2, f2, b2, o2));\n"
+        "    if (mN > 3.5) cover = max(cover, one(k3, x3, y3, s3, a3, f3, b3, o3));\n"
         "    if (mN < 0.5) cover = 1.0;\n"
         "    gl_FragColor = vec4(c.rgb, c.a * alpha * cover);\n"
         "}\n";
@@ -8221,6 +8275,8 @@ static bool EnsureMask() {
     const char* ss[] = {"s0", "s1", "s2", "s3"};
     const char* as[] = {"a0", "a1", "a2", "a3"};
     const char* featherNames[] = {"f0", "f1", "f2", "f3"};
+    const char* borderNames[] = {"b0", "b1", "b2", "b3"};
+    const char* opNames[] = {"o0", "o1", "o2", "o3"};
     for (int i = 0; i < 4; i++) {
         mK[i] = pGetUniform(maskProgram, ks[i]);
         mX[i] = pGetUniform(maskProgram, xs[i]);
@@ -8228,6 +8284,8 @@ static bool EnsureMask() {
         mS[i] = pGetUniform(maskProgram, ss[i]);
         mA[i] = pGetUniform(maskProgram, as[i]);
         mF[i] = pGetUniform(maskProgram, featherNames[i]);
+        mB[i] = pGetUniform(maskProgram, borderNames[i]);
+        mO[i] = pGetUniform(maskProgram, opNames[i]);
     }
     maskReady = 1;
     return true;
@@ -8276,6 +8334,8 @@ static bool BindMask(const ClipMask* masks, int n, int tw, int th, float alpha) 
         if (mS[i] >= 0) pUniform1f(mS[i], m.size);
         if (mA[i] >= 0) pUniform1f(mA[i], m.aspect);
         if (mF[i] >= 0) pUniform1f(mF[i], m.feather);
+        if (mB[i] >= 0) pUniform1f(mB[i], m.border);
+        if (mO[i] >= 0) pUniform1f(mO[i], m.borderOp);
     }
     return true;
 }
@@ -8465,6 +8525,8 @@ static void MaskDefaults(ClipMask& m, int kind) {
     m.size = 0.46f;
     m.aspect = 1.0f;
     m.feather = 0.02f;
+    m.border = 0.18f;
+    m.borderOp = 1.0f;
 }
 
 static void DrawMaskGuides(ImVec2 view0, ImVec2 view1) {
@@ -13188,8 +13250,8 @@ bool SaveProject(const std::string& path) {
                     o.knob[0], o.knob[1], o.knob[2], o.knob[3]);
         }
         for (const ClipMask& m : c.masks) {
-            fprintf(f, "W %d %.4f %.4f %.4f %.4f %.4f %.4f\n",
-                    m.kind, m.x, m.y, m.size, m.aspect, m.feather, m.blur);
+            fprintf(f, "W %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
+                    m.kind, m.x, m.y, m.size, m.aspect, m.feather, m.blur, m.border, m.borderOp);
         }
     }
     for (const auto& b : bus) {
@@ -13790,7 +13852,7 @@ bool LoadProject(const std::string& path) {
             }
         } else if (line[0] == 'W' && line[1] == ' ' && !clips.empty()) {
             ClipMask m;
-            int n = sscanf(line, "W %d %f %f %f %f %f %f", &m.kind, &m.x, &m.y, &m.size, &m.aspect, &m.feather, &m.blur);
+            int n = sscanf(line, "W %d %f %f %f %f %f %f %f %f", &m.kind, &m.x, &m.y, &m.size, &m.aspect, &m.feather, &m.blur, &m.border, &m.borderOp);
             if (n >= 5) {
                 if (m.kind < 0 || m.kind >= MaskShapeCount()) m.kind = 0;
                 if (m.size < 0.04f) m.size = 0.04f;
@@ -13801,6 +13863,10 @@ bool LoadProject(const std::string& path) {
                 if (m.feather > 0.45f) m.feather = 0.45f;
                 if (m.blur < 0.0f) m.blur = 0.0f;
                 if (m.blur > 1.0f) m.blur = 1.0f;
+                if (m.border < 0.0f) m.border = 0.0f;
+                if (m.border > 1.0f) m.border = 1.0f;
+                if (m.borderOp < 0.0f) m.borderOp = 0.0f;
+                if (m.borderOp > 1.0f) m.borderOp = 1.0f;
                 if ((int)clips.back().masks.size() < 4) clips.back().masks.push_back(m);
             }
         } else if (line[0] == 'G' && line[1] == ' ' && !clips.empty()) {
@@ -17546,6 +17612,8 @@ int main(int argc, char* argv[]) {
                         SliderTyped("Size", &card.masks[k].size, 0.08f, 1.6f, "%.2f");
                         SliderTyped("Aspect", &card.masks[k].aspect, 0.25f, 3.0f, "%.2f");
                         SliderTyped("Edge", &card.masks[k].feather, 0.0f, 0.45f, "%.2f");
+                        SliderTyped("Border", &card.masks[k].border, 0.0f, 1.0f, "%.2f");
+                        SliderTyped("Border Opacity", &card.masks[k].borderOp, 0.0f, 1.0f, "%.2f");
                         SliderTyped("Blur", &card.masks[k].blur, 0.0f, 1.0f, "%.2f");
                         SliderTyped("Position X", &card.masks[k].x, -1.5f, 1.5f, "%.2f");
                         SliderTyped("Position Y", &card.masks[k].y, -1.5f, 1.5f, "%.2f");
