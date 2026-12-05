@@ -149,6 +149,7 @@ struct Clip {
     float animOpacity = 1.0f;
     float animZoom0 = 0.0f;
     int animIn = 1;
+    std::vector<OverlayFx> picFx;
     ClipFx fx;
 };
 
@@ -434,6 +435,10 @@ float ovOriginX = 0.0f;
 int ovDragMode = 0;
 int ovDragIndex = -1;
 bool ovPanelOpen = false;
+bool clipFxOpen = false;
+int clipFxClip = -1;
+ImVec4 clipFxRect(0, 0, 0, 0);
+bool clipFxHolds = false;
 int ovPanel = -1;
 bool ovPanelHolds = false;
 ImVec4 ovPanelRect(0, 0, 0, 0);
@@ -4393,6 +4398,7 @@ static bool ClickOutsidePanels() {
     if (floatMediaOpen && RectHit(floatMediaRect, m)) return false;
     if (colorOpen && RectHit(colorRect, m)) return false;
     if (ovPanelOpen && RectHit(ovPanelRect, m)) return false;
+    if (clipFxOpen && RectHit(clipFxRect, m)) return false;
     return true;
 }
 
@@ -4417,6 +4423,53 @@ static bool FxSlider(OverlayFx& o, const char* label, float* v, int channel, flo
     bool changed = SliderTyped(label, v, mn, mx, fmt);
     if (changed && o.rec && isPlaying) OverlayWrite(o, channel, before, *v, currentTime);
     return changed;
+}
+
+static void DrawBlurGraph(float* k);
+
+static void DrawFxKnobs(OverlayFx& o) {
+    ImGui::TextUnformatted(OverlayKindName(o.kind));
+    ImGui::Separator();
+    FxSlider(o, "X", &o.x, 0, -1.0f, 1.0f, "%.2f");
+    FxSlider(o, "Y", &o.y, 1, -1.0f, 1.0f, "%.2f");
+    FxSlider(o, "Size", &o.scale, 2, 0.15f, 4.0f, "%.2f");
+    if (o.kind == 26 || o.kind == 27) {
+        FxSlider(o, "Direction", &o.rot, 3, -180.0f, 180.0f, "%.1f");
+        FxSlider(o, "Strength", &o.amount, 4, 0.0f, 1.0f, "%.2f");
+    } else if (o.kind == 28) {
+        FxSlider(o, "Strength", &o.amount, 4, 0.0f, 1.0f, "%.2f");
+    } else {
+        FxSlider(o, "Rotate", &o.rot, 3, -180.0f, 180.0f, "%.1f");
+        FxSlider(o, "Amount", &o.amount, 4, 0.0f, 1.0f, "%.2f");
+    }
+    FxSlider(o, "Opacity", &o.opacity, 5, 0.0f, 1.0f, "%.2f");
+    if (o.kind == 26) {
+        SliderTyped("Shutter", &o.knob[0], 0.05f, 1.0f, "%.2f");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How long the trail is");
+        SliderTyped("Falloff", &o.knob[1], 0.0f, 1.0f, "%.2f");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Soft edge of the trail");
+    }
+    if (o.kind == 27) DrawBlurGraph(o.knob);
+    if (o.kind == 28) {
+        SliderTyped("Radius", &o.knob[0], 0.05f, 1.0f, "%.2f");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How wide the sharpen reaches");
+    }
+    if (o.kind == 1) {
+        int cw = o.dir < 0 ? 1 : 0;
+        int prev = o.dir;
+        if (ImGui::Combo("Direction", &cw, "Clockwise\0Counter-clockwise\0")) {
+            o.dir = cw == 0 ? 1 : -1;
+            if (o.rec && isPlaying) OverlayWrite(o, 6, (float)prev, (float)o.dir, currentTime);
+        }
+    }
+    if (o.kind == 11) {
+        int axis = o.dir < 0 ? 1 : 0;
+        int prev = o.dir;
+        if (ImGui::Combo("Axis", &axis, "Horizontal\0Vertical\0")) {
+            o.dir = axis == 0 ? 1 : -1;
+            if (o.rec && isPlaying) OverlayWrite(o, 6, (float)prev, (float)o.dir, currentTime);
+        }
+    }
 }
 
 static void DrawPictureControls(Clip& c) {
@@ -6943,6 +6996,16 @@ void ExportSession::Step() {
                 d.rgba = std::move(mid);
                 d.rw = mw;
                 d.rh = mh;
+                if (!c.picFx.empty()) {
+                    std::vector<OverlayFx> timed;
+                    timed.reserve(c.picFx.size());
+                    for (OverlayFx o : c.picFx) {
+                        o.start = c.startTime;
+                        o.duration = std::max(0.05f, c.duration);
+                        timed.push_back(std::move(o));
+                    }
+                    OverlayStampList(d.rgba.data(), d.rw, d.rh, (float)when, timed);
+                }
                 BlitToCanvas(idx, &c, cover, (float)local);
                 d.rgba = std::move(saved);
                 d.rw = srw;
@@ -6951,7 +7014,20 @@ void ExportSession::Step() {
             }
             int idx = OpenDec(c.mediaId);
             if (!EnsureFrame(c.mediaId, mediaT)) return false;
+            std::vector<uint8_t> fxBack;
+            if (!c.picFx.empty() && idx >= 0 && idx < (int)decs.size() && !decs[idx].rgba.empty()) {
+                fxBack = decs[idx].rgba;
+                std::vector<OverlayFx> timed;
+                timed.reserve(c.picFx.size());
+                for (OverlayFx o : c.picFx) {
+                    o.start = c.startTime;
+                    o.duration = std::max(0.05f, c.duration);
+                    timed.push_back(std::move(o));
+                }
+                OverlayStampList(decs[idx].rgba.data(), decs[idx].rw, decs[idx].rh, (float)when, timed);
+            }
             BlitToCanvas(idx, &c, cover, (float)local);
+            if (!fxBack.empty() && idx >= 0 && idx < (int)decs.size()) decs[idx].rgba.swap(fxBack);
             return true;
         };
         int bg[2] = {-1, -1};
@@ -10168,6 +10244,7 @@ bool TimelinePointerBusy() {
     if (floatMediaOpen && inside(floatMediaRect)) return true;
     if (colorHolds || (colorOpen && inside(colorRect))) return true;
     if (ovPanelHolds || (ovPanelOpen && inside(ovPanelRect))) return true;
+    if (clipFxHolds || (clipFxOpen && inside(clipFxRect))) return true;
     ImGuiContext& g = *GImGui;
     for (int wi = 0; wi < g.Windows.Size; wi++) {
         ImGuiWindow* w = g.Windows[wi];
@@ -10274,7 +10351,8 @@ static bool PanelUnderPointer(bool& keepOv, bool& keepGs) {
     if (!strcmp(n, "Transform") || !strcmp(n, "Green screen")) { keepGs = true; return true; }
     if (!strcmp(n, "Bus grade") || !strcmp(n, "Subtitle") || !strcmp(n, "Subtitle style")
         || !strcmp(n, "Audio Effects") || !strcmp(n, "Clip color") || !strcmp(n, "Library clip")
-        || !strcmp(n, "Title") || (strstr(n, "###Title") != nullptr) || !strcmp(n, "Animation"))
+        || !strcmp(n, "Title") || (strstr(n, "###Title") != nullptr) || !strcmp(n, "Animation")
+        || (strstr(n, "###ClipFx") != nullptr))
         return true;
     return false;
 }
@@ -12210,6 +12288,8 @@ void ClearProject() {
     OverlayClear();
     colorOpen = false;
     ovPanelOpen = false;
+    clipFxOpen = false;
+    clipFxClip = -1;
     draggingOv = -1;
     trimmingOv = -1;
     currentTime = 0;
@@ -12380,6 +12460,11 @@ bool SaveProject(const std::string& path) {
                 c.gradeLight, c.gradeContrast, c.gradeWarm, c.gradeTint, c.gradeSat, c.gradeShadow, c.gradeGrain, c.gradeSharp);
         if (c.anim >= 0)
             fprintf(f, "A %d %d %.3f %d %.3f %.3f 1 %.3f %.3f %d\n", c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin, c.animOpacity, c.animZoom0, c.animIn);
+        for (const OverlayFx& o : c.picFx) {
+            fprintf(f, "Q %d %.4f %.4f %.4f %.4f %.4f %.3f %.4f %d %.4f %.4f %.4f %.4f\n",
+                    o.kind, o.x, o.y, o.scale, o.rot, o.opacity, o.amount, o.dir < 0 ? -1 : 1,
+                    o.knob[0], o.knob[1], o.knob[2], o.knob[3]);
+        }
     }
     for (const auto& b : bus) {
         fprintf(f, "B %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
@@ -12500,6 +12585,7 @@ static Clip ClipWithoutFx(const Clip& s) {
     d.animOpacity = s.animOpacity;
     d.animZoom0 = s.animZoom0;
     d.animIn = s.animIn;
+    d.picFx = s.picFx;
     return d;
 }
 
@@ -12697,6 +12783,10 @@ static void ApplyEdit(const EditSnap& e) {
     if (ovPanel < 0 || ovPanel >= (int)gOverlays.size()) {
         ovPanel = -1;
         ovPanelOpen = false;
+    }
+    if (clipFxClip < 0 || clipFxClip >= (int)clips.size()) {
+        clipFxClip = -1;
+        clipFxOpen = false;
     }
     draggingClip = -1;
     trimmingClip = -1;
@@ -12954,6 +13044,22 @@ bool LoadProject(const std::string& path) {
             float t = 0, v = 0;
             if (sscanf(line, "P %d %f %f", &ch, &t, &v) == 3 && ch >= 0 && ch < 7 && t >= 0) {
                 OverlayRecord(gOverlays.back().anim[ch], t, v);
+            }
+        } else if (line[0] == 'Q' && line[1] == ' ' && !clips.empty()) {
+            OverlayFx o;
+            int dir = 1;
+            int n = sscanf(line, "Q %d %f %f %f %f %f %f %d %f %f %f %f",
+                           &o.kind, &o.x, &o.y, &o.scale, &o.rot, &o.opacity, &o.amount, &dir,
+                           &o.knob[0], &o.knob[1], &o.knob[2], &o.knob[3]);
+            if (n >= 8) {
+                if (o.kind < 0 || o.kind >= OverlayKindCount()) o.kind = 0;
+                if (o.scale < 0.15f) o.scale = 0.15f;
+                if (o.scale > 4.0f) o.scale = 4.0f;
+                o.opacity = Clamp01(o.opacity);
+                o.amount = Clamp01(o.amount);
+                o.dir = dir < 0 ? -1 : 1;
+                for (int k = 0; k < 4; k++) o.knob[k] = Clamp01(o.knob[k]);
+                if ((int)clips.back().picFx.size() < 8) clips.back().picFx.push_back(o);
             }
         } else if (line[0] == 'G' && line[1] == ' ' && !clips.empty()) {
             float a, b, c, d, e, f0, g0, h;
@@ -13869,6 +13975,8 @@ int main(int argc, char* argv[]) {
                         }
                         selectedClip = -1;
                         selection.clear();
+                        clipFxOpen = false;
+                        clipFxClip = -1;
 #ifdef HAVE_FFMPEG
                         playingClip = -1;
                         playingClipB = -1;
@@ -14086,7 +14194,7 @@ int main(int argc, char* argv[]) {
         ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Effects")) {
-            ImGui::TextDisabled("Drag onto the FX lane");
+            ImGui::TextDisabled("Drag onto the FX lane or onto a video");
             EnsureFxPlate();
             OverlayPreviewTick((float)ImGui::GetTime());
             ImGui::BeginChild("libfx", ImVec2(0, 0), false);
@@ -15003,6 +15111,7 @@ int main(int argc, char* argv[]) {
                 const ImGuiPayload* solid = payload ? nullptr : ImGui::AcceptDragDropPayload("SOLID");
                 const ImGuiPayload* trans = (payload || solid || t >= 3) ? nullptr : ImGui::AcceptDragDropPayload("TRANS");
                 const ImGuiPayload* anim = (payload || solid || trans || t >= 3) ? nullptr : ImGui::AcceptDragDropPayload("ANIM");
+                const ImGuiPayload* fxkind = (payload || solid || trans || anim || t >= 3) ? nullptr : ImGui::AcceptDragDropPayload("FXKIND");
                 int mid = -1;
                 if (payload) mid = *(const int*)payload->Data;
                 else if (solid) mid = EnsureSolidMedia(*(const int*)solid->Data);
@@ -15029,6 +15138,26 @@ int main(int argc, char* argv[]) {
                         animTitle = -1;
                         animOpen = true;
                         openedPanelThisFrame = true;
+                        break;
+                    }
+                } else if (fxkind && fxkind->DataSize == (int)sizeof(int)) {
+                    int kind = *(const int*)fxkind->Data;
+                    ImVec2 m = ImGui::GetMousePos();
+                    for (int i = (int)clips.size() - 1; i >= 0; --i) {
+                        if (clips[i].track != t) continue;
+                        float x = trackStart.x + clips[i].startTime * pixelsPerSecond;
+                        float w = std::max(24.0f, clips[i].duration * pixelsPerSecond);
+                        if (m.x < x || m.x > x + w || m.y < trackStart.y || m.y > trackStart.y + kBodyH) continue;
+                        if ((int)clips[i].picFx.size() >= 8) break;
+                        OverlayFx fx;
+                        OverlayDefaults(fx, kind);
+                        fx.duration = std::max(0.05f, clips[i].duration);
+                        clips[i].picFx.push_back(fx);
+                        SelectOnly(i);
+                        clipFxClip = i;
+                        clipFxOpen = true;
+                        openedPanelThisFrame = true;
+                        previewStatus = std::string(OverlayKindName(fx.kind)) + " on this clip";
                         break;
                     }
                 }
@@ -15071,6 +15200,17 @@ int main(int argc, char* argv[]) {
                         DrawThumb(tdl, cp0, ImVec2(cp0.x + tw, cp1.y), trackClip0, trackClip1, media[mid].thumb, media[mid].thumbW, media[mid].thumbH);
                 }
                 if (t < 3) DrawTransitionMark(tdl, cp0, cp1, i);
+                if (t < 3 && !clips[i].picFx.empty()) {
+                    int nfx = (int)clips[i].picFx.size();
+                    float bw = (cp1.x - cp0.x) / (float)nfx;
+                    float by = cp0.y + 6.0f;
+                    if (by > cp1.y) by = cp1.y;
+                    for (int k = 0; k < nfx; k++) {
+                        float x0 = cp0.x + bw * (float)k;
+                        float x1 = (k + 1 == nfx) ? cp1.x : x0 + bw;
+                        tdl->AddRectFilled(ImVec2(x0, cp0.y), ImVec2(x1, by), FxLaneColor(clips[i].picFx[k].kind));
+                    }
+                }
                 if (audioLane) {
                     DrawClipBody(tdl, cp0, cp1, clips[i]);
                     DrawVolumeLine(tdl, cp0, cp1, clips[i]);
@@ -15137,6 +15277,15 @@ int main(int argc, char* argv[]) {
                             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                             ImGui::SetTooltip("Transition — Delete removes it");
                         } else if (edge) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                        if (!clips[i].picFx.empty() && my >= cp0.y && my < cp0.y + 8.0f && !edge) {
+                            ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                            std::string tip;
+                            for (const OverlayFx& fx : clips[i].picFx) {
+                                if (!tip.empty()) tip += ", ";
+                                tip += OverlayKindName(fx.kind);
+                            }
+                            ImGui::SetTooltip("%s", tip.c_str());
+                        }
                     } else if (edge) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
                     if (!audioLane && !onArrow && edge && my < wp0.y && ImGui::IsKeyDown(ImGuiKey_LeftShift)) ImGui::SetTooltip("Opacity");
                     bool volEdge = edge && (audioLane || (open && my >= wp0.y));
@@ -15180,6 +15329,14 @@ int main(int argc, char* argv[]) {
                                 previewStatus = "Transition — Delete removes it";
                                 break;
                             }
+                        }
+                        if (!clips[i].picFx.empty() && mouse.y >= cp0.y && mouse.y < cp0.y + 8.0f
+                            && (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1))) {
+                            SelectOnly(i);
+                            clipFxClip = i;
+                            clipFxOpen = true;
+                            openedPanelThisFrame = true;
+                            break;
                         }
                     }
                     bool onArrow = t < 3 && AudioArrowHit(cp0, cp1, mouse);
@@ -16418,48 +16575,7 @@ int main(int argc, char* argv[]) {
                 if (ClickOutsidePanels()) open = false;
                 if (ImGui::Begin("Overlay", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
                     OverlayFx& o = gOverlays[ovPanel];
-                    ImGui::TextUnformatted(OverlayKindName(o.kind));
-                    ImGui::Separator();
-                    FxSlider(o, "X", &o.x, 0, -1.0f, 1.0f, "%.2f");
-                    FxSlider(o, "Y", &o.y, 1, -1.0f, 1.0f, "%.2f");
-                    FxSlider(o, "Size", &o.scale, 2, 0.15f, 4.0f, "%.2f");
-                    if (o.kind == 26 || o.kind == 27) {
-                        FxSlider(o, "Direction", &o.rot, 3, -180.0f, 180.0f, "%.1f");
-                        FxSlider(o, "Strength", &o.amount, 4, 0.0f, 1.0f, "%.2f");
-                    } else if (o.kind == 28) {
-                        FxSlider(o, "Strength", &o.amount, 4, 0.0f, 1.0f, "%.2f");
-                    } else {
-                        FxSlider(o, "Rotate", &o.rot, 3, -180.0f, 180.0f, "%.1f");
-                        FxSlider(o, "Amount", &o.amount, 4, 0.0f, 1.0f, "%.2f");
-                    }
-                    FxSlider(o, "Opacity", &o.opacity, 5, 0.0f, 1.0f, "%.2f");
-                    if (o.kind == 26) {
-                        SliderTyped("Shutter", &o.knob[0], 0.05f, 1.0f, "%.2f");
-                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How long the trail is");
-                        SliderTyped("Falloff", &o.knob[1], 0.0f, 1.0f, "%.2f");
-                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Soft edge of the trail");
-                    }
-                    if (o.kind == 27) DrawBlurGraph(o.knob);
-                    if (o.kind == 28) {
-                        SliderTyped("Radius", &o.knob[0], 0.05f, 1.0f, "%.2f");
-                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How wide the sharpen reaches");
-                    }
-                    if (o.kind == 1) {
-                        int cw = o.dir < 0 ? 1 : 0;
-                        int prev = o.dir;
-                        if (ImGui::Combo("Direction", &cw, "Clockwise\0Counter-clockwise\0")) {
-                            o.dir = cw == 0 ? 1 : -1;
-                            if (o.rec && isPlaying) OverlayWrite(o, 6, (float)prev, (float)o.dir, currentTime);
-                        }
-                    }
-                    if (o.kind == 11) {
-                        int axis = o.dir < 0 ? 1 : 0;
-                        int prev = o.dir;
-                        if (ImGui::Combo("Axis", &axis, "Horizontal\0Vertical\0")) {
-                            o.dir = axis == 0 ? 1 : -1;
-                            if (o.rec && isPlaying) OverlayWrite(o, 6, (float)prev, (float)o.dir, currentTime);
-                        }
-                    }
+                    DrawFxKnobs(o);
                     ImGui::TextUnformatted("Drag in the preview. Corner scales, top handle rotates.");
                     {
                         int recorded = 0;
@@ -16492,6 +16608,43 @@ int main(int argc, char* argv[]) {
                 }
                 ImGui::End();
                 if (!open) ovPanelOpen = false;
+            }
+        }
+        clipFxHolds = false;
+        if (clipFxOpen) {
+            if (clipFxClip < 0 || clipFxClip >= (int)clips.size() || clips[clipFxClip].picFx.empty()) clipFxOpen = false;
+            else {
+                PlacePanel(0.0f);
+                bool open = true;
+                if (ClickOutsidePanels()) open = false;
+                Clip& card = clips[clipFxClip];
+                for (OverlayFx& fx : card.picFx) {
+                    fx.start = card.startTime;
+                    fx.duration = std::max(0.05f, card.duration);
+                }
+                const char* head = card.picFx.size() == 1 ? OverlayKindName(card.picFx[0].kind) : "Effects";
+                char titleBar[96];
+                snprintf(titleBar, sizeof(titleBar), "%s###ClipFx", head);
+                if (ImGui::Begin(titleBar, &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
+                    for (int k = 0; k < (int)card.picFx.size();) {
+                        ImGui::PushID(3000 + k);
+                        DrawFxKnobs(card.picFx[k]);
+                        if (ImGui::Button("Remove")) {
+                            card.picFx.erase(card.picFx.begin() + k);
+                            ImGui::PopID();
+                            continue;
+                        }
+                        if (k + 1 < (int)card.picFx.size()) ImGui::Separator();
+                        ImGui::PopID();
+                        k++;
+                    }
+                    ImVec2 w0 = ImGui::GetWindowPos();
+                    clipFxRect = ImVec4(w0.x, w0.y, w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
+                    clipFxHolds = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
+                        || (ImGui::IsWindowFocused() && ImGui::IsAnyItemActive());
+                }
+                ImGui::End();
+                if (!open) clipFxOpen = false;
             }
         }
         if (floatMediaOpen) {
@@ -16580,6 +16733,18 @@ int main(int argc, char* argv[]) {
         if (const BusSegment* bs = BusAt(currentTime)) AddGrade(previewGrade, *bs);
         previewGradeOn = BusActive(previewGrade);
         activeGrade = previewGradeOn ? &previewGrade : nullptr;
+        auto paintClipFx = [&](int clip) {
+            if (clip < 0 || clip >= (int)clips.size() || clips[clip].track >= 3 || clips[clip].picFx.empty()) return;
+            std::vector<OverlayFx> timed;
+            timed.reserve(clips[clip].picFx.size());
+            for (OverlayFx o : clips[clip].picFx) {
+                o.start = clips[clip].startTime;
+                o.duration = std::max(0.05f, clips[clip].duration);
+                timed.push_back(std::move(o));
+            }
+            OverlayDrawList(view0.x, view0.y, view1.x, view1.y, currentTime, (int)io.DisplaySize.x, (int)io.DisplaySize.y, timed);
+            if (pglUseProgram) pglUseProgram(0);
+        };
         bool drewBgFx = false;
         if (fxOther < 0 && bgShowN == 2) {
             int ba = -1, bb = -1;
@@ -16622,7 +16787,10 @@ int main(int argc, char* argv[]) {
             }
         }
         if (!drewBgFx)
-            for (int bi = 0; bi < bgShowN; bi++) DrawBackgroundClip(bgShow[bi], view0, view1);
+            for (int bi = 0; bi < bgShowN; bi++) {
+                DrawBackgroundClip(bgShow[bi], view0, view1);
+                paintClipFx(bgShow[bi]);
+            }
         if (fxOther >= 0 && player && playerB && player->hasFrame && playerB->hasFrame && player->texture && playerB->texture) {
             int drawA = -1, drawB = -1;
             float prog = 0;
@@ -16684,6 +16852,7 @@ int main(int argc, char* argv[]) {
             BlitVideo(view0, view1, player->texture, player->width, player->height, view0, view1,
                       ox, oy, sc, asp, rot, png, cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f);
         }
+        paintClipFx(topClip);
         activeGrade = nullptr;
         recordFit = false;
         auto blitGs = [&](int clip, VideoPlayer* pl) {

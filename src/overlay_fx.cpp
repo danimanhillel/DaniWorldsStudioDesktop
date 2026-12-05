@@ -53,12 +53,10 @@ const char* OverlayKindName(int kind) {
     }
 }
 
-void OverlayAdd(int kind, float start) {
+void OverlayDefaults(OverlayFx& o, int kind) {
+    o = OverlayFx();
     if (kind < 0 || kind >= OverlayKindCount()) kind = 0;
-    if (start < 0) start = 0;
-    OverlayFx o;
     o.kind = kind;
-    o.start = start;
     o.duration = 4.0f;
     o.scale = 1.0f;
     o.opacity = 1.0f;
@@ -82,6 +80,13 @@ void OverlayAdd(int kind, float start) {
         o.duration = 0.6f;
     } else o.amount = 0.75f;
     o.dir = 1;
+}
+
+void OverlayAdd(int kind, float start) {
+    if (start < 0) start = 0;
+    OverlayFx o;
+    OverlayDefaults(o, kind);
+    o.start = start;
     gOverlays.push_back(o);
     gOverlaySel = (int)gOverlays.size() - 1;
 }
@@ -767,6 +772,49 @@ void OverlayDrawGL(float x0, float y0, float x1, float y1, float time, int scree
     glMatrixMode(GL_MODELVIEW);
 }
 
+void OverlayDrawList(float x0, float y0, float x1, float y1, float time, int screenW, int screenH, const std::vector<OverlayFx>& list) {
+    if (list.empty() || x1 - x0 < 4.0f || y1 - y0 < 4.0f || screenW < 2 || screenH < 2) return;
+    bool any = false;
+    for (const OverlayFx& o : list) {
+        if (time < o.start || time >= o.start + o.duration) continue;
+        any = true;
+        break;
+    }
+    if (!any || !EnsureFxShader()) return;
+    int rx = (int)std::floor(x0);
+    int ry = (int)std::floor(y0);
+    int rw = (int)std::ceil(x1) - rx;
+    int rh = (int)std::ceil(y1) - ry;
+    if (rw < 2 || rh < 2) return;
+    if (rx < 0) { rw += rx; rx = 0; }
+    if (ry < 0) { rh += ry; ry = 0; }
+    if (rx + rw > screenW) rw = screenW - rx;
+    if (ry + rh > screenH) rh = screenH - ry;
+    if (rw < 2 || rh < 2) return;
+    int gy = screenH - (ry + rh);
+    if (gy < 0) gy = 0;
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(0, screenW, screenH, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glDisable(GL_DEPTH_TEST);
+    EnsureGrab(rw, rh);
+    for (const OverlayFx& o : list) {
+        if (time < o.start || time >= o.start + o.duration) continue;
+        ApplyOneGL(o, (float)rx, (float)ry, (float)(rx + rw), (float)(ry + rh), rx, gy, rw, rh, time);
+    }
+    if (pUse) pUse(0);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_SCISSOR_TEST);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+}
+
 static GLuint plateTex = 0;
 static int plateW = 0, plateH = 0;
 static int plateReady = 0;
@@ -1301,9 +1349,13 @@ static void FilmGrade(int mode, float amount, float time, float sx, float sy,
 }
 
 void OverlayStamp(unsigned char* canvas, int w, int h, float time) {
+    OverlayStampList(canvas, w, h, time, gOverlays);
+}
+
+void OverlayStampList(unsigned char* canvas, int w, int h, float time, const std::vector<OverlayFx>& list) {
     if (!canvas || w < 2 || h < 2) return;
     bool any = false;
-    for (const OverlayFx& o : gOverlays) {
+    for (const OverlayFx& o : list) {
         if (time >= o.start && time < o.start + o.duration) { any = true; break; }
     }
     if (!any) return;
@@ -1312,7 +1364,7 @@ void OverlayStamp(unsigned char* canvas, int w, int h, float time) {
     std::vector<unsigned char> dst(bytes);
     std::vector<unsigned char> scratch;
     float shortSide = (float)std::min(w, h);
-    for (const OverlayFx& o : gOverlays) {
+    for (const OverlayFx& o : list) {
         if (time < o.start || time >= o.start + o.duration) continue;
         FxEval e = EvalFx(o, time, shortSide);
         float cs = std::cos(-e.rot);
