@@ -540,10 +540,10 @@ static bool AttachHw(AVCodecContext* ctx, const AVCodec* codec, HwDec& hw) {
     return false;
 }
 
-static bool OpenDecoder(AVCodecContext*& ctx, const AVCodec* codec, const AVCodecParameters* par, HwDec*& hw, const char*& how) {
+static bool OpenDecoder(AVCodecContext*& ctx, const AVCodec* codec, const AVCodecParameters* par, HwDec*& hw, const char*& how, bool allowHw = true) {
     how = "CPU";
     if (!codec || !par) return false;
-    for (int attempt = 0; attempt < 2; attempt++) {
+    for (int attempt = allowHw ? 0 : 1; attempt < 2; attempt++) {
         if (ctx) avcodec_free_context(&ctx);
         ctx = avcodec_alloc_context3(codec);
         if (!ctx) return false;
@@ -823,6 +823,7 @@ struct PreviewRam {
         float to = 0;
         bool image = false;
         int protect = -1;
+        bool side = false;
     };
 
     std::mutex mu;
@@ -830,10 +831,13 @@ struct PreviewRam {
     std::map<int, Slot> slots;
     std::map<int, std::vector<Span>> done;
     std::thread worker;
+    std::thread aheadWorker;
+    std::condition_variable aheadCv;
     std::atomic<bool> stop{false};
     std::atomic<bool> pause{false};
     std::atomic<bool> stalled{false};
     std::atomic<int> gen{1};
+    std::atomic<int> aheadGen{1};
     std::atomic<int> pct{0};
     std::atomic<int> decoding{-1};
     std::atomic<uint64_t> usedBytes{0};
@@ -842,6 +846,12 @@ struct PreviewRam {
     Task pending;
     bool hasTask = false;
     bool busy = false;
+    Task aheadPending;
+    bool hasAhead = false;
+    bool aheadBusy = false;
+    int aheadMedia = -1;
+    float aheadFrom = 0;
+    float aheadTo = 0;
     struct Live {
         AVFormatContext* fmt = nullptr;
         AVCodecContext* ctx = nullptr;
@@ -874,6 +884,11 @@ struct PreviewRam {
         }
     };
     Live live;
+    Live aheadLive;
+
+    bool Current(const Task& task) const {
+        return task.gen == (task.side ? aheadGen.load() : gen.load());
+    }
 
     ~PreviewRam() { Stop(); }
 
@@ -915,9 +930,9 @@ struct PreviewRam {
         return true;
     }
 
-    void Push(int media, float pts, int w, int h, std::vector<uint8_t>& rgba, int taskGen) {
+    void Push(int media, float pts, int w, int h, std::vector<uint8_t>& rgba, const Task& task) {
         std::lock_guard<std::mutex> lk(mu);
-        if (taskGen != gen.load()) return;
+        if (!Current(task)) return;
         Slot& s = slots[media];
         if ((s.w && s.w != w) || (s.h && s.h != h)) {
             usedBytes -= s.bytes;
@@ -950,42 +965,42 @@ struct PreviewRam {
         return false;
     }
 
-    void Decode(const Task& task) {
-        bool reuse = live.fmt && live.ctx && live.frame && live.pkt && live.media == task.media && live.path == task.path && live.stream >= 0;
-        if (reuse && !task.image && task.to <= live.lastPts + 0.04f) {
+    void Decode(const Task& task, Live& dec) {
+        bool reuse = dec.fmt && dec.ctx && dec.frame && dec.pkt && dec.media == task.media && dec.path == task.path && dec.stream >= 0;
+        if (reuse && !task.image && task.to <= dec.lastPts + 0.04f) {
             if (Has(task.media, task.to)) {
                 MarkDone(task.media, task.from, task.to);
                 return;
             }
             reuse = false;
         }
-        if (reuse && !task.image && task.from > live.lastPts + 0.75f) reuse = false;
-        float resume = live.lastPts;
+        if (reuse && !task.image && task.from > dec.lastPts + 0.75f) reuse = false;
+        float resume = dec.lastPts;
         if (!reuse) {
-            live.Close();
-            if (avformat_open_input(&live.fmt, task.path.c_str(), nullptr, nullptr) < 0 ||
-                avformat_find_stream_info(live.fmt, nullptr) < 0) {
-                live.Close();
+            dec.Close();
+            if (avformat_open_input(&dec.fmt, task.path.c_str(), nullptr, nullptr) < 0 ||
+                avformat_find_stream_info(dec.fmt, nullptr) < 0) {
+                dec.Close();
                 MarkDone(task.media, task.from, task.to);
                 return;
             }
             int stream = -1;
-            for (unsigned i = 0; i < live.fmt->nb_streams; i++) {
-                if (live.fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { stream = (int)i; break; }
+            for (unsigned i = 0; i < dec.fmt->nb_streams; i++) {
+                if (dec.fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { stream = (int)i; break; }
             }
-            const AVCodec* codec = stream >= 0 ? avcodec_find_decoder(live.fmt->streams[stream]->codecpar->codec_id) : nullptr;
+            const AVCodec* codec = stream >= 0 ? avcodec_find_decoder(dec.fmt->streams[stream]->codecpar->codec_id) : nullptr;
             const char* how = "CPU";
-            if (stream < 0 || !codec || !OpenDecoder(live.ctx, codec, live.fmt->streams[stream]->codecpar, live.hw, how)) {
-                live.Close();
+            if (stream < 0 || !codec || !OpenDecoder(dec.ctx, codec, dec.fmt->streams[stream]->codecpar, dec.hw, how, !task.side)) {
+                dec.Close();
                 MarkDone(task.media, task.from, task.to);
                 return;
             }
-            live.frame = av_frame_alloc();
-            live.pkt = av_packet_alloc();
-            if (!live.frame || !live.pkt) { live.Close(); return; }
-            live.stream = stream;
-            live.media = task.media;
-            live.path = task.path;
+            dec.frame = av_frame_alloc();
+            dec.pkt = av_packet_alloc();
+            if (!dec.frame || !dec.pkt) { dec.Close(); return; }
+            dec.stream = stream;
+            dec.media = task.media;
+            dec.path = task.path;
             resume = task.from;
             {
                 std::lock_guard<std::mutex> lk(mu);
@@ -996,71 +1011,71 @@ struct PreviewRam {
                 }
             }
             if (!task.image && resume > 0.02f) {
-                int64_t ts = (int64_t)(resume / av_q2d(live.fmt->streams[stream]->time_base));
-                av_seek_frame(live.fmt, stream, ts, AVSEEK_FLAG_BACKWARD);
-                avcodec_flush_buffers(live.ctx);
+                int64_t ts = (int64_t)(resume / av_q2d(dec.fmt->streams[stream]->time_base));
+                av_seek_frame(dec.fmt, stream, ts, AVSEEK_FLAG_BACKWARD);
+                avcodec_flush_buffers(dec.ctx);
             }
-            live.lastPts = -1;
+            dec.lastPts = -1;
         }
         bool eof = false;
         int spins = 0;
-        while (!stop.load() && !pause.load() && task.gen == gen.load() && spins < 200000) {
+        while (!stop.load() && !pause.load() && Current(task) && spins < 200000) {
             spins++;
-            if (av_read_frame(live.fmt, live.pkt) < 0) { eof = true; break; }
-            if (live.pkt->stream_index != live.stream) { av_packet_unref(live.pkt); continue; }
-            int send = avcodec_send_packet(live.ctx, live.pkt);
-            av_packet_unref(live.pkt);
+            if (av_read_frame(dec.fmt, dec.pkt) < 0) { eof = true; break; }
+            if (dec.pkt->stream_index != dec.stream) { av_packet_unref(dec.pkt); continue; }
+            int send = avcodec_send_packet(dec.ctx, dec.pkt);
+            av_packet_unref(dec.pkt);
             if (send < 0 && send != AVERROR(EAGAIN)) continue;
-            while (avcodec_receive_frame(live.ctx, live.frame) == 0) {
-                if (stop.load() || pause.load() || task.gen != gen.load()) return;
-                AVFrame* src = DownloadFrame(live.hw, live.frame);
+            while (avcodec_receive_frame(dec.ctx, dec.frame) == 0) {
+                if (stop.load() || pause.load() || !Current(task)) return;
+                AVFrame* src = DownloadFrame(dec.hw, dec.frame);
                 if (!src || src->width <= 0 || src->height <= 0) continue;
-                if (!live.sws) {
+                if (!dec.sws) {
                     int edge = std::max(src->width, src->height);
-                    live.dw = src->width;
-                    live.dh = src->height;
+                    dec.dw = src->width;
+                    dec.dh = src->height;
                     if (edge > 960) {
                         double s = 960.0 / (double)edge;
-                        live.dw = std::max(2, (int)std::lround(src->width * s) & ~1);
-                        live.dh = std::max(2, (int)std::lround(src->height * s) & ~1);
+                        dec.dw = std::max(2, (int)std::lround(src->width * s) & ~1);
+                        dec.dh = std::max(2, (int)std::lround(src->height * s) & ~1);
                     }
-                    live.sws = sws_getContext(src->width, src->height, (AVPixelFormat)src->format, live.dw, live.dh, AV_PIX_FMT_RGBA,
+                    dec.sws = sws_getContext(src->width, src->height, (AVPixelFormat)src->format, dec.dw, dec.dh, AV_PIX_FMT_RGBA,
                                              SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
-                    if (live.sws && task.media >= 0 && task.media < (int)media.size() && PathIsPng(media[task.media].path))
-                        KeepSwsAlpha(live.sws);
-                    live.rgba.assign((size_t)live.dw * (size_t)live.dh * 4, 0);
+                    if (dec.sws && task.media >= 0 && task.media < (int)media.size() && PathIsPng(media[task.media].path))
+                        KeepSwsAlpha(dec.sws);
+                    dec.rgba.assign((size_t)dec.dw * (size_t)dec.dh * 4, 0);
                 }
-                if (!live.sws || live.rgba.empty()) return;
-                uint8_t* dstData[1] = { live.rgba.data() };
-                int dstLines[1] = { live.dw * 4 };
-                sws_scale(live.sws, src->data, src->linesize, 0, src->height, dstData, dstLines);
+                if (!dec.sws || dec.rgba.empty()) return;
+                uint8_t* dstData[1] = { dec.rgba.data() };
+                int dstLines[1] = { dec.dw * 4 };
+                sws_scale(dec.sws, src->data, src->linesize, 0, src->height, dstData, dstLines);
                 bool png = task.media >= 0 && task.media < (int)media.size() && PathIsPng(media[task.media].path);
-                if (!png) OpaqueIfNoAlpha(live.rgba.data(), live.dw, live.dh, live.dw * 4, (AVPixelFormat)src->format);
+                if (!png) OpaqueIfNoAlpha(dec.rgba.data(), dec.dw, dec.dh, dec.dw * 4, (AVPixelFormat)src->format);
                 float pts = 0;
-                if (!task.image && live.frame->best_effort_timestamp != AV_NOPTS_VALUE)
-                    pts = (float)(live.frame->best_effort_timestamp * av_q2d(live.fmt->streams[live.stream]->time_base));
+                if (!task.image && dec.frame->best_effort_timestamp != AV_NOPTS_VALUE)
+                    pts = (float)(dec.frame->best_effort_timestamp * av_q2d(dec.fmt->streams[dec.stream]->time_base));
                 else if (!task.image)
-                    pts = live.lastPts < 0 ? resume : live.lastPts + 0.033f;
+                    pts = dec.lastPts < 0 ? resume : dec.lastPts + 0.033f;
                 if (!task.image && pts + 0.04f < resume) continue;
                 if (!task.image && pts > task.to + 0.06f) {
                     MarkDone(task.media, task.from, task.to);
                     return;
                 }
-                if (!MakeRoom(task.media, live.rgba.size(), task.protect)) { stalled = true; return; }
+                if (!MakeRoom(task.media, dec.rgba.size(), task.protect)) { stalled = true; return; }
                 stalled = false;
-                std::vector<uint8_t> owned = live.rgba;
-                Push(task.media, pts, live.dw, live.dh, owned, task.gen);
-                live.lastPts = pts;
+                std::vector<uint8_t> owned = dec.rgba;
+                Push(task.media, pts, dec.dw, dec.dh, owned, task);
+                dec.lastPts = pts;
                 if (task.image) {
                     MarkDone(task.media, task.from, task.to);
-                    live.Close();
+                    dec.Close();
                     return;
                 }
             }
         }
-        if (eof && task.gen == gen.load() && !pause.load()) {
+        if (eof && Current(task) && !pause.load()) {
             MarkDone(task.media, task.from, task.to);
-            live.Close();
+            dec.Close();
         }
     }
 
@@ -1081,12 +1096,40 @@ struct PreviewRam {
                 activeTo = task.to;
                 decoding.store(task.media);
             }
-            if (!pause.load() && task.gen == gen.load()) Decode(task);
+            if (!pause.load() && task.gen == gen.load()) Decode(task, live);
             decoding.store(-1);
             std::lock_guard<std::mutex> lk(mu);
             busy = false;
         }
         live.Close();
+#ifdef _WIN32
+        CoUninitialize();
+#endif
+    }
+
+    void AheadMain() {
+#ifdef _WIN32
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
+        while (!stop.load()) {
+            Task task;
+            {
+                std::unique_lock<std::mutex> lk(mu);
+                aheadCv.wait(lk, [&]{ return stop.load() || hasAhead; });
+                if (stop.load()) break;
+                task = aheadPending;
+                hasAhead = false;
+                aheadBusy = true;
+                aheadMedia = task.media;
+                aheadFrom = task.from;
+                aheadTo = task.to;
+            }
+            if (!pause.load() && Current(task)) Decode(task, aheadLive);
+            std::lock_guard<std::mutex> lk(mu);
+            aheadBusy = false;
+            aheadMedia = -1;
+        }
+        aheadLive.Close();
 #ifdef _WIN32
         CoUninitialize();
 #endif
@@ -1098,21 +1141,29 @@ struct PreviewRam {
         worker = std::thread([this]{ ThreadMain(); });
     }
 
-    void SetPaused(bool v) { pause.store(v); if (!v) cv.notify_all(); }
+    void EnsureAhead() {
+        if (aheadWorker.joinable()) return;
+        aheadWorker = std::thread([this]{ AheadMain(); });
+    }
+
+    void SetPaused(bool v) { pause.store(v); if (!v) { cv.notify_all(); aheadCv.notify_all(); } }
 
     void Clear() {
         gen.fetch_add(1);
+        aheadGen.fetch_add(1);
         std::lock_guard<std::mutex> lk(mu);
         slots.clear();
         done.clear();
         usedBytes = 0;
         hasTask = false;
+        hasAhead = false;
         pct = 0;
         stalled = false;
     }
 
     void Forget(int id) {
         gen.fetch_add(1);
+        aheadGen.fetch_add(1);
         std::lock_guard<std::mutex> lk(mu);
         auto it = slots.find(id);
         if (it != slots.end()) {
@@ -1139,6 +1190,10 @@ struct PreviewRam {
             if (pending.media == id) hasTask = false;
             else if (pending.media > id) pending.media--;
         }
+        if (hasAhead) {
+            if (aheadPending.media == id) hasAhead = false;
+            else if (aheadPending.media > id) aheadPending.media--;
+        }
         stalled = false;
         uint64_t sum = 0;
         for (auto& kv : slots) {
@@ -1152,8 +1207,11 @@ struct PreviewRam {
     void Stop() {
         stop = true;
         gen.fetch_add(1);
+        aheadGen.fetch_add(1);
         cv.notify_all();
+        aheadCv.notify_all();
         if (worker.joinable()) worker.join();
+        if (aheadWorker.joinable()) aheadWorker.join();
     }
 
     bool Present(VideoPlayer* p, int media, float mediaT) {
@@ -1235,17 +1293,6 @@ struct PreviewRam {
             if (time < c.startTime || time >= c.startTime + c.duration) continue;
             if (c.track < frontTrack) { frontTrack = c.track; frontClip = i; }
         }
-        bool soonClip = false;
-        for (int i = 0; i < (int)clips.size(); i++) {
-            const Clip& c = clips[i];
-            if (c.track >= 3) continue;
-            if (c.mediaId < 0 || c.mediaId >= (int)media.size()) continue;
-            if (media[c.mediaId].type == "audio") continue;
-            if (IsSolidPath(media[c.mediaId].path)) continue;
-            if (c.startTime > time + 0.02f && c.startTime <= time + 8.0f) soonClip = true;
-        }
-        const float playAhead = soonClip ? 2.5f : 7.0f;
-        const float playSpan = soonClip ? 4.0f : 8.0f;
         for (int i = 0; i < (int)clips.size(); i++) {
             const Clip& c = clips[i];
             if (c.track >= 3) continue;
@@ -1285,10 +1332,10 @@ struct PreviewRam {
                 if (r.b < r.a + 0.04f) r.b = r.a + 0.04f;
             } else {
                 float visA = std::max(c.startTime, time - 1.0f);
-                float visB = std::min(clipEnd, time + playAhead);
+                float visB = std::min(clipEnd, time + 7.0f);
                 r.a = std::max(0.0f, c.sourceOffset + (visA - c.startTime) * speed);
                 r.b = c.sourceOffset + (visB - c.startTime) * speed;
-                if (r.b > r.a + playSpan) r.b = r.a + playSpan;
+                if (r.b > r.a + 8.0f) r.b = r.a + 8.0f;
                 if (media[c.mediaId].duration > 0.2f && r.b > media[c.mediaId].duration + 0.05f)
                     r.b = media[c.mediaId].duration + 0.05f;
                 if (r.b < r.a + 0.04f) r.b = r.a + 0.04f;
@@ -1383,15 +1430,60 @@ struct PreviewRam {
         pct = want <= 0.01 ? 100 : (int)std::lround(got / want * 100.0);
         if (pct > 100) pct = 100;
         int best = -1;
+        int side = -1;
         auto nearReady = [&](const R& r) {
             if (r.image) return Has(r.media, 0.0f);
             float head = std::min(r.b, r.a + 1.0f);
             float ahead = std::min(r.b, head + 1.5f);
             return Has(r.media, head) && Has(r.media, ahead);
         };
+        auto isUpcoming = [](float rank) { return rank > -0.75f && rank < 0.0f; };
         for (int i = 0; i < (int)merged.size(); i++) {
+            if (isUpcoming(merged[i].rank)) {
+                if (side < 0 && !Covered(merged[i].media, merged[i].a, merged[i].b)) side = i;
+                continue;
+            }
             if (merged[i].rank < -0.75f && nearReady(merged[i])) continue;
-            if (!Covered(merged[i].media, merged[i].a, merged[i].b)) { best = i; break; }
+            if (best < 0 && !Covered(merged[i].media, merged[i].a, merged[i].b)) best = i;
+        }
+        if (side >= 0) {
+            EnsureAhead();
+            bool running = false;
+            bool waiting = false;
+            int sideMedia = -1;
+            float sf = 0, st = 0;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                running = aheadBusy;
+                waiting = hasAhead;
+                sideMedia = running ? aheadMedia : aheadPending.media;
+                sf = running ? aheadFrom : aheadPending.from;
+                st = running ? aheadTo : aheadPending.to;
+            }
+            bool same = (running || waiting) && sideMedia == merged[side].media
+                && merged[side].b >= sf - 0.25f && merged[side].a <= st + 0.25f;
+            if (running && !same) aheadGen.fetch_add(1);
+            if (!running && !same) {
+                Task task;
+                task.side = true;
+                task.gen = aheadGen.load();
+                task.media = merged[side].media;
+                task.path = merged[side].path;
+                task.from = merged[side].a;
+                task.to = merged[side].b;
+                task.image = merged[side].image;
+                task.protect = -1;
+                if (frontClip >= 0) {
+                    int guardMedia = clips[frontClip].mediaId;
+                    if (guardMedia != task.media) task.protect = guardMedia;
+                }
+                {
+                    std::lock_guard<std::mutex> lk(mu);
+                    aheadPending = task;
+                    hasAhead = true;
+                }
+                aheadCv.notify_one();
+            }
         }
         if (best < 0) { pct = merged.empty() ? 0 : 100; return; }
         EnsureThread();
@@ -1414,21 +1506,7 @@ struct PreviewRam {
             bool frontNeeds = false;
             if (!merged.empty() && merged[0].rank < -0.75f && activeMedia != merged[0].media && !nearReady(merged[0]))
                 frontNeeds = true;
-            bool soonNeeds = false;
-            if (!frontNeeds) {
-                int frontMedia = -1;
-                bool frontWarm = false;
-                for (const R& r : merged) {
-                    if (r.rank < -0.75f) { frontMedia = r.media; frontWarm = nearReady(r); break; }
-                }
-                if (frontWarm && activeMedia == frontMedia) {
-                    for (const R& r : merged) {
-                        if (r.rank < -0.75f || r.rank >= 0.0f) continue;
-                        if (!Covered(r.media, r.a, r.b)) { soonNeeds = true; break; }
-                    }
-                }
-            }
-            if (!useful || frontNeeds || soonNeeds) gen.fetch_add(1);
+            if (!useful || frontNeeds) gen.fetch_add(1);
             return;
         }
         Task task;

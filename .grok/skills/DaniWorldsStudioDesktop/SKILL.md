@@ -300,11 +300,12 @@ the `K` line. Old projects omit it.
   decoded source span is capped at 8s. Every decoded frame is kept. Do not
   drop frames that are closer than 28ms: that made playback flicker and look
   like frames were missing. A clip that has not started, and starts within
-  8s, is loaded before the playhead reaches it. Its opening 5s is cached
-  ahead of the clip that is already on screen. While that preload is running,
-  the on-screen window shortens to about 2.5s so the worker is free, and
-  `MakeRoom` must not evict the on-screen media to make room (`Task.protect`).
-  Evict a cached frame only when it is
+  8s, is loaded on a second background thread (`AheadMain`, its own decoder).
+  That thread does not cancel the playback decoder and does not shrink or
+  evict the on-screen window. It decodes on the CPU, not the GPU, so it does
+  not take the hardware decoder away from playback. Its opening 5s is kept,
+  and `MakeRoom` must not evict the on-screen media to make room
+  (`Task.protect`). Evict a cached frame only when it is
   outside `a - 0.15` .. `b + 1.0`, so the playhead does not catch the edge.
   The cache decoder stays open and keeps reading the same file when the next
   window continues from where it stopped. It does not reopen and seek every
