@@ -96,6 +96,16 @@ struct ClipFx {
     }
 };
 
+struct ClipMask {
+    int kind = 0;
+    float x = 0.0f;
+    float y = 0.0f;
+    float size = 0.55f;
+    float aspect = 1.0f;
+    float feather = 0.06f;
+    float blur = 0.0f;
+};
+
 struct Clip {
     int mediaId = -1;
     float startTime = 0.0f;
@@ -150,6 +160,7 @@ struct Clip {
     float animZoom0 = 0.0f;
     int animIn = 1;
     std::vector<OverlayFx> picFx;
+    std::vector<ClipMask> masks;
     ClipFx fx;
 };
 
@@ -437,6 +448,12 @@ int ovDragIndex = -1;
 bool ovPanelOpen = false;
 bool clipFxOpen = false;
 int clipFxClip = -1;
+bool maskOpen = false;
+int maskClip = -1;
+int maskWhich = 0;
+int maskDrag = 0;
+ImVec4 maskRect(0, 0, 0, 0);
+bool maskHolds = false;
 ImVec4 clipFxRect(0, 0, 0, 0);
 bool clipFxHolds = false;
 int ovPanel = -1;
@@ -3519,6 +3536,112 @@ static void PaintRectShadow(uint8_t* canvas, int w, int h, float cx, float cy, f
     }
 }
 
+static float MaskSmooth(float e0, float e1, float x) {
+    float t = (x - e0) / (e1 - e0);
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static float SdBox(float px, float py, float bx, float by) {
+    float dx = fabsf(px) - bx;
+    float dy = fabsf(py) - by;
+    float ax = dx > 0.0f ? dx : 0.0f;
+    float ay = dy > 0.0f ? dy : 0.0f;
+    float inside = dx > dy ? dx : dy;
+    if (inside > 0.0f) inside = 0.0f;
+    return sqrtf(ax * ax + ay * ay) + inside;
+}
+
+static float MaskField(int kind, float px, float py) {
+    if (kind < 0 || kind > 7) kind = 0;
+    if (kind == 0) return hypotf(px, py) - 1.0f;
+    if (kind == 1) {
+        float x = fabsf(px) * 0.95f;
+        float y = -py * 1.05f;
+        if (y + x > 1.0f) {
+            float dx = x - 0.25f, dy = y - 0.75f;
+            return sqrtf(dx * dx + dy * dy) - 0.353553f;
+        }
+        float d1x = x, d1y = y - 1.0f;
+        float d1 = d1x * d1x + d1y * d1y;
+        float mx = 0.5f * std::max(x + y, 0.0f);
+        float d2x = x - mx, d2y = y - mx;
+        float d2 = d2x * d2x + d2y * d2y;
+        float d = sqrtf(d1 < d2 ? d1 : d2);
+        return x < y ? -d : d;
+    }
+    if (kind == 2) return SdBox(px, py, 1.45f, 0.32f);
+    if (kind == 3) return fabsf(px) + fabsf(py) - 1.05f;
+    if (kind == 4) {
+        float ang = atan2f(py, px) + 1.5707963f;
+        return hypotf(px, py) - (0.58f + 0.42f * cosf(ang * 5.0f));
+    }
+    if (kind == 5) return SdBox(px, py, 0.78f, 0.62f) - 0.18f;
+    if (kind == 6) return SdBox(px, py, 0.28f, 1.35f);
+    float circ = hypotf(px, py < 0.0f ? py : 0.0f) - 0.92f;
+    float box = SdBox(px, py - 0.35f, 0.92f, 0.42f);
+    return circ < box ? circ : box;
+}
+
+static float OneMaskCover(const ClipMask& m, float u, float v) {
+    float aspect = m.aspect;
+    if (aspect < 0.15f) aspect = 0.15f;
+    if (aspect > 4.0f) aspect = 4.0f;
+    float sz = m.size < 0.04f ? 0.04f : m.size;
+    float px = (u - (0.5f + m.x * 0.5f)) / (sz * aspect);
+    float py = (v - (0.5f + m.y * 0.5f)) / sz;
+    float feather = m.feather;
+    if (feather < 0.004f) feather = 0.004f;
+    if (feather > 0.6f) feather = 0.6f;
+    return 1.0f - MaskSmooth(-feather, feather, MaskField(m.kind, px, py));
+}
+
+static float MaskCoverAt(const Clip* place, float u, float v) {
+    if (!place || place->masks.empty()) return 1.0f;
+    float c = 0.0f;
+    int n = (int)place->masks.size();
+    if (n > 4) n = 4;
+    for (int i = 0; i < n; i++) {
+        float o = OneMaskCover(place->masks[i], u, v);
+        if (o > c) c = o;
+    }
+    return c;
+}
+
+static void BlurRgba(std::vector<uint8_t>& img, int w, int h, int rad) {
+    if (rad < 1 || w < 3 || h < 3 || img.size() < (size_t)w * h * 4) return;
+    if (rad > 16) rad = 16;
+    std::vector<uint8_t> tmp(img.size());
+    auto pass = [&](bool horiz, const uint8_t* src, uint8_t* dst) {
+        int span = horiz ? w : h;
+        int lines = horiz ? h : w;
+        for (int line = 0; line < lines; line++) {
+            for (int i = 0; i < span; i++) {
+                int r = 0, g = 0, b = 0, a = 0, n = 0;
+                for (int k = -rad; k <= rad; k++) {
+                    int j = i + k;
+                    if (j < 0) j = 0;
+                    if (j >= span) j = span - 1;
+                    int x = horiz ? j : line;
+                    int y = horiz ? line : j;
+                    const uint8_t* p = src + ((size_t)y * w + x) * 4;
+                    r += p[0]; g += p[1]; b += p[2]; a += p[3]; n++;
+                }
+                int x = horiz ? i : line;
+                int y = horiz ? line : i;
+                uint8_t* d = dst + ((size_t)y * w + x) * 4;
+                d[0] = (uint8_t)(r / n);
+                d[1] = (uint8_t)(g / n);
+                d[2] = (uint8_t)(b / n);
+                d[3] = (uint8_t)(a / n);
+            }
+        }
+    };
+    pass(true, img.data(), tmp.data());
+    pass(false, tmp.data(), img.data());
+}
+
 void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float local) {
     Clip posed;
     if (place && local >= 0.0f && place->anim >= 0) {
@@ -3565,6 +3688,14 @@ void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float 
     uint8_t* dData[1] = { d.fitted.data() };
     int dLines[1] = { fw * 4 };
     sws_scale(d.fit, sData, sLines, 0, d.rh, dData, dLines);
+    if (place && !place->masks.empty()) {
+        float blur = 0.0f;
+        int n = (int)place->masks.size();
+        if (n > 4) n = 4;
+        for (int i = 0; i < n; i++) if (place->masks[i].blur > blur) blur = place->masks[i].blur;
+        int rad = (int)std::lround(blur * 14.0f);
+        if (rad > 0) BlurRgba(d.fitted, fw, fh, rad);
+    }
     bool plain = !place
         || (std::fabs(place->gsX) < 0.0005f && std::fabs(place->gsY) < 0.0005f
             && std::fabs(place->gsScale - 1.0f) < 0.0005f && std::fabs(place->gsAspect - 1.0f) < 0.0005f
@@ -3584,6 +3715,7 @@ void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float 
                 const uint8_t* s = src + (size_t)x * 4;
                 uint8_t* dst = canvas.data() + dstOff + (size_t)x * 4;
                 unsigned a = d.opaque ? 255u : s[3];
+                if (place && !place->masks.empty()) a = (unsigned)((float)a * MaskCoverAt(place, ((float)x + 0.5f) / (float)fw, ((float)y + 0.5f) / (float)fh) + 0.5f);
                 if (cover < 0.999f) a = (unsigned)((float)a * cover + 0.5f);
                 if (a > 255) a = 255;
                 if (a >= 250 && cover >= 0.999f) {
@@ -3666,6 +3798,7 @@ void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float 
             float gg = g0 * (1.0f - ty) + g1 * ty;
             float bb = b0 * (1.0f - ty) + b1 * ty;
             float aa = (a0 * (1.0f - ty) + a1 * ty) * cov;
+            if (place && !place->masks.empty()) aa *= MaskCoverAt(place, (fx + 0.5f) / (float)fw, (fy + 0.5f) / (float)fh);
             if (cover < 0.999f) aa *= cover;
             if (aa < 0.5f) continue;
             uint8_t* dst = canvas.data() + ((size_t)y * w + x) * 4;
@@ -4399,6 +4532,8 @@ static bool ClickOutsidePanels() {
     if (colorOpen && RectHit(colorRect, m)) return false;
     if (ovPanelOpen && RectHit(ovPanelRect, m)) return false;
     if (clipFxOpen && RectHit(clipFxRect, m)) return false;
+    if (maskOpen && RectHit(maskRect, m)) return false;
+    if (maskOpen && m.x >= previewPanelMin.x && m.y >= previewPanelMin.y && m.x <= previewPanelMax.x && m.y <= previewPanelMax.y) return false;
     return true;
 }
 
@@ -4924,6 +5059,7 @@ static bool FrontLeavesGaps(int top, int partner, int plate, int drive, float t,
         if (nb < 2) bg[nb++] = c;
     }
     if (nb == 0) return false;
+    if (!clips[top].masks.empty()) return true;
     if (ClipUsesPngAlpha(clips[top])) return true;
     float topLocal = t - clips[top].startTime;
     auto motionGap = [&](int idx) {
@@ -7835,6 +7971,191 @@ static bool BindGrade(const BusSegment& s, int tw, int th, float alpha) {
     return true;
 }
 
+static GLuint maskProgram = 0;
+static int maskReady = 0;
+static int mTex = -1, mTexel = -1, mAlpha = -1, mBlur = -1, mN = -1;
+static int mLight = -1, mContrast = -1, mWarm = -1, mTint = -1, mSat = -1, mShadow = -1, mGrain = -1, mSharp = -1, mTime = -1;
+static int mK[4] = {-1, -1, -1, -1};
+static int mX[4] = {-1, -1, -1, -1};
+static int mY[4] = {-1, -1, -1, -1};
+static int mS[4] = {-1, -1, -1, -1};
+static int mA[4] = {-1, -1, -1, -1};
+static int mF[4] = {-1, -1, -1, -1};
+
+static bool EnsureMask() {
+    if (maskReady == 1) return maskProgram != 0;
+    if (maskReady == -1) return false;
+    maskReady = -1;
+    if (!EnsureGrade() && !pCreateShader) return false;
+    if (!pCreateShader) return false;
+    const char* vs =
+        "#version 130\n"
+        "varying vec2 vUV;\n"
+        "void main(){ gl_Position = ftransform(); vUV = gl_MultiTexCoord0.xy; }\n";
+    const char* fs =
+        "#version 130\n"
+        "varying vec2 vUV;\n"
+        "uniform sampler2D tex;\n"
+        "uniform vec2 texel;\n"
+        "uniform float alpha, blur, mN;\n"
+        "uniform float light, contrast, warmth, tint, sat, shadow, grain, sharp, time;\n"
+        "uniform float k0, x0, y0, s0, a0, f0;\n"
+        "uniform float k1, x1, y1, s1, a1, f1;\n"
+        "uniform float k2, x2, y2, s2, a2, f2;\n"
+        "uniform float k3, x3, y3, s3, a3, f3;\n"
+        "float sdBox(vec2 p, vec2 b) {\n"
+        "    vec2 d = abs(p) - b;\n"
+        "    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);\n"
+        "}\n"
+        "float field(float kind, vec2 p) {\n"
+        "    if (kind < 0.5) return length(p) - 1.0;\n"
+        "    if (kind < 1.5) {\n"
+        "        p.x = abs(p.x) * 0.95; p.y = -p.y * 1.05;\n"
+        "        if (p.y + p.x > 1.0) return length(p - vec2(0.25, 0.75)) - 0.353553;\n"
+        "        float d1 = dot(p - vec2(0.0, 1.0), p - vec2(0.0, 1.0));\n"
+        "        float mx = 0.5 * max(p.x + p.y, 0.0);\n"
+        "        vec2 q = p - vec2(mx);\n"
+        "        float d = sqrt(min(d1, dot(q, q)));\n"
+        "        return p.x < p.y ? -d : d;\n"
+        "    }\n"
+        "    if (kind < 2.5) return sdBox(p, vec2(1.45, 0.32));\n"
+        "    if (kind < 3.5) return abs(p.x) + abs(p.y) - 1.05;\n"
+        "    if (kind < 4.5) return length(p) - (0.58 + 0.42 * cos((atan(p.y, p.x) + 1.5707963) * 5.0));\n"
+        "    if (kind < 5.5) return sdBox(p, vec2(0.78, 0.62)) - 0.18;\n"
+        "    if (kind < 6.5) return sdBox(p, vec2(0.28, 1.35));\n"
+        "    float circ = length(vec2(p.x, min(p.y, 0.0))) - 0.92;\n"
+        "    float box = sdBox(p - vec2(0.0, 0.35), vec2(0.92, 0.42));\n"
+        "    return min(circ, box);\n"
+        "}\n"
+        "float one(float k, float x, float y, float sz, float asp, float fe) {\n"
+        "    float px = (vUV.x - (0.5 + x * 0.5)) / max(0.02, sz * max(0.15, asp));\n"
+        "    float py = (vUV.y - (0.5 + y * 0.5)) / max(0.02, sz);\n"
+        "    float feather = clamp(fe, 0.004, 0.6);\n"
+        "    return 1.0 - smoothstep(-feather, feather, field(k, vec2(px, py)));\n"
+        "}\n"
+        "void main() {\n"
+        "    vec3 acc = vec3(0.0);\n"
+        "    float rad = blur * 0.045;\n"
+        "    float wsum = 0.0;\n"
+        "    for (int iy = -1; iy <= 1; iy++) {\n"
+        "        for (int ix = -1; ix <= 1; ix++) {\n"
+        "            float w = (ix == 0 && iy == 0) ? 1.0 : 0.55;\n"
+        "            acc += texture2D(tex, vUV + vec2(float(ix), float(iy)) * rad).rgb * w;\n"
+        "            wsum += w;\n"
+        "        }\n"
+        "    }\n"
+        "    vec4 c = vec4(acc / wsum, texture2D(tex, vUV).a);\n"
+        "    if (sharp > 0.001) {\n"
+        "        vec3 b = (texture2D(tex, vUV + vec2(texel.x, 0.0)).rgb + texture2D(tex, vUV - vec2(texel.x, 0.0)).rgb\n"
+        "                + texture2D(tex, vUV + vec2(0.0, texel.y)).rgb + texture2D(tex, vUV - vec2(0.0, texel.y)).rgb) * 0.25;\n"
+        "        c.rgb += (c.rgb - b) * sharp * 1.6;\n"
+        "    }\n"
+        "    float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));\n"
+        "    float shw = 1.0 - smoothstep(0.0, 0.5, l);\n"
+        "    c.rgb += shadow * 0.35 * shw;\n"
+        "    float ct = 1.0 + contrast * 1.35;\n"
+        "    c.rgb = (c.rgb - 0.5) * ct + 0.5;\n"
+        "    c.rgb += light * 0.45;\n"
+        "    l = dot(c.rgb, vec3(0.299, 0.587, 0.114));\n"
+        "    c.rgb = mix(vec3(l), c.rgb, 1.0 + sat);\n"
+        "    c.r += warmth * 0.18; c.g += warmth * 0.05; c.b -= warmth * 0.18;\n"
+        "    c.g += tint * 0.16; c.r -= tint * 0.08; c.b -= tint * 0.08;\n"
+        "    if (grain > 0.001) {\n"
+        "        float n = fract(sin(dot(gl_FragCoord.xy + vec2(time * 13.1, time * 7.7), vec2(12.9898, 78.233))) * 43758.5453);\n"
+        "        l = clamp(dot(c.rgb, vec3(0.299, 0.587, 0.114)), 0.0, 1.0);\n"
+        "        float mid = clamp(1.0 - abs(l - 0.45) * 1.7, 0.15, 1.0);\n"
+        "        c.rgb += (n - 0.5) * grain * 0.28 * mid;\n"
+        "    }\n"
+        "    c.rgb = clamp(c.rgb, 0.0, 1.0);\n"
+        "    float cover = 0.0;\n"
+        "    if (mN > 0.5) cover = max(cover, one(k0, x0, y0, s0, a0, f0));\n"
+        "    if (mN > 1.5) cover = max(cover, one(k1, x1, y1, s1, a1, f1));\n"
+        "    if (mN > 2.5) cover = max(cover, one(k2, x2, y2, s2, a2, f2));\n"
+        "    if (mN > 3.5) cover = max(cover, one(k3, x3, y3, s3, a3, f3));\n"
+        "    if (mN < 0.5) cover = 1.0;\n"
+        "    gl_FragColor = vec4(c.rgb, c.a * alpha * cover);\n"
+        "}\n";
+    unsigned int vert = 0, frag = 0;
+    if (!CompileStage(0x8B31, vs, vert) || !CompileStage(0x8B30, fs, frag)) {
+        if (pDeleteShader) {
+            if (vert) pDeleteShader(vert);
+            if (frag) pDeleteShader(frag);
+        }
+        return false;
+    }
+    maskProgram = pCreateProgram();
+    pAttachShader(maskProgram, vert);
+    pAttachShader(maskProgram, frag);
+    pLinkProgram(maskProgram);
+    int ok = 0;
+    pGetProgramiv(maskProgram, 0x8B82, &ok);
+    if (pDeleteShader) { pDeleteShader(vert); pDeleteShader(frag); }
+    if (!ok) { maskProgram = 0; return false; }
+    mTex = pGetUniform(maskProgram, "tex");
+    mTexel = pGetUniform(maskProgram, "texel");
+    mAlpha = pGetUniform(maskProgram, "alpha");
+    mBlur = pGetUniform(maskProgram, "blur");
+    mN = pGetUniform(maskProgram, "mN");
+    mLight = pGetUniform(maskProgram, "light");
+    mContrast = pGetUniform(maskProgram, "contrast");
+    mWarm = pGetUniform(maskProgram, "warmth");
+    mTint = pGetUniform(maskProgram, "tint");
+    mSat = pGetUniform(maskProgram, "sat");
+    mShadow = pGetUniform(maskProgram, "shadow");
+    mGrain = pGetUniform(maskProgram, "grain");
+    mSharp = pGetUniform(maskProgram, "sharp");
+    mTime = pGetUniform(maskProgram, "time");
+    const char* ks[] = {"k0", "k1", "k2", "k3"};
+    const char* xs[] = {"x0", "x1", "x2", "x3"};
+    const char* ys[] = {"y0", "y1", "y2", "y3"};
+    const char* ss[] = {"s0", "s1", "s2", "s3"};
+    const char* as[] = {"a0", "a1", "a2", "a3"};
+    const char* featherNames[] = {"f0", "f1", "f2", "f3"};
+    for (int i = 0; i < 4; i++) {
+        mK[i] = pGetUniform(maskProgram, ks[i]);
+        mX[i] = pGetUniform(maskProgram, xs[i]);
+        mY[i] = pGetUniform(maskProgram, ys[i]);
+        mS[i] = pGetUniform(maskProgram, ss[i]);
+        mA[i] = pGetUniform(maskProgram, as[i]);
+        mF[i] = pGetUniform(maskProgram, featherNames[i]);
+    }
+    maskReady = 1;
+    return true;
+}
+
+static bool BindMask(const ClipMask* masks, int n, int tw, int th, float alpha) {
+    if (!masks || n < 1 || !EnsureMask()) return false;
+    if (n > 4) n = 4;
+    float blur = 0.0f;
+    for (int i = 0; i < n; i++) if (masks[i].blur > blur) blur = masks[i].blur;
+    const BusSegment* g = activeGrade;
+    pglUseProgram(maskProgram);
+    if (mTex >= 0) pUniform1i(mTex, 0);
+    if (mTexel >= 0) pUniform2f(mTexel, tw > 0 ? 1.0f / (float)tw : 0.0f, th > 0 ? 1.0f / (float)th : 0.0f);
+    if (mAlpha >= 0) pUniform1f(mAlpha, alpha);
+    if (mBlur >= 0) pUniform1f(mBlur, blur);
+    if (mN >= 0) pUniform1f(mN, (float)n);
+    if (mLight >= 0) pUniform1f(mLight, g ? g->lightness : 0.0f);
+    if (mContrast >= 0) pUniform1f(mContrast, g ? g->contrast : 0.0f);
+    if (mWarm >= 0) pUniform1f(mWarm, g ? g->warmth : 0.0f);
+    if (mTint >= 0) pUniform1f(mTint, g ? g->tint : 0.0f);
+    if (mSat >= 0) pUniform1f(mSat, g ? g->saturation : 0.0f);
+    if (mShadow >= 0) pUniform1f(mShadow, g ? g->shadow : 0.0f);
+    if (mGrain >= 0) pUniform1f(mGrain, g ? g->grain : 0.0f);
+    if (mSharp >= 0) pUniform1f(mSharp, g ? g->sharpen : 0.0f);
+    if (mTime >= 0) pUniform1f(mTime, currentTime);
+    for (int i = 0; i < 4; i++) {
+        const ClipMask& m = i < n ? masks[i] : masks[0];
+        if (mK[i] >= 0) pUniform1f(mK[i], (float)m.kind);
+        if (mX[i] >= 0) pUniform1f(mX[i], m.x);
+        if (mY[i] >= 0) pUniform1f(mY[i], m.y);
+        if (mS[i] >= 0) pUniform1f(mS[i], m.size);
+        if (mA[i] >= 0) pUniform1f(mA[i], m.aspect);
+        if (mF[i] >= 0) pUniform1f(mF[i], m.feather);
+    }
+    return true;
+}
+
 static GLuint keyProgram = 0;
 static int keyReady = 0;
 static int kTex = -1, kSim = -1, kSoft = -1, kSpill = -1, kOpacity = -1;
@@ -7912,6 +8233,97 @@ static void PictureCorners(ImVec2 a, ImVec2 b, float ox, float oy, float scale, 
         q[i].x = cx + xs[i] * cs - ys[i] * sn;
         q[i].y = cy + xs[i] * sn + ys[i] * cs;
     }
+}
+
+static const char* MaskName(int kind) {
+    switch (kind) {
+    case 0: return "Circle";
+    case 1: return "Heart";
+    case 2: return "Bar";
+    case 3: return "Diamond";
+    case 4: return "Star";
+    case 5: return "Window";
+    case 6: return "Stripe";
+    case 7: return "Arch";
+    default: return "Mask";
+    }
+}
+
+static void MaskDefaults(ClipMask& m, int kind) {
+    m = ClipMask();
+    if (kind < 0 || kind > 7) kind = 0;
+    m.kind = kind;
+    m.size = 0.55f;
+    m.aspect = 1.0f;
+    m.feather = 0.06f;
+    if (kind == 2) { m.aspect = 2.4f; m.size = 0.72f; }
+    if (kind == 6) { m.aspect = 0.42f; m.size = 0.7f; }
+}
+
+static void DrawMaskGuides(ImVec2 view0, ImVec2 view1) {
+    if (!maskOpen || maskClip < 0 || maskClip >= (int)clips.size()) return;
+    const Clip& c = clips[maskClip];
+    if (c.masks.empty()) return;
+    if (currentTime < c.startTime || currentTime >= c.startTime + c.duration) return;
+    ImVec2 boxA, boxB;
+    FitAspectBox(view0, view1, ClipPixelAspect(maskClip), boxA, boxB);
+    float ox = c.gsX, oy = c.gsY, sc = c.gsScale, asp = c.gsAspect, rot = c.gsRot, cover = 1.0f;
+    PoseClip(c, currentTime, ox, oy, sc, asp, rot, cover);
+    float pw = std::max(1.0f, boxB.x - boxA.x);
+    float ph = std::max(1.0f, boxB.y - boxA.y);
+    if (asp < 0.05f) asp = 1.0f;
+    float cx = (boxA.x + boxB.x) * 0.5f + ox * pw * 0.5f;
+    float cy = (boxA.y + boxB.y) * 0.5f + oy * ph * 0.5f;
+    float hw = pw * 0.5f * sc * asp;
+    float hh = ph * 0.5f * sc;
+    float rad = rot * 0.01745329252f;
+    float cs = cosf(rad), sn = sinf(rad);
+    if (pglUseProgram) pglUseProgram(0);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    ImGuiIO& io = ImGui::GetIO();
+    glOrtho(0, io.DisplaySize.x, io.DisplaySize.y, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    int n = (int)c.masks.size();
+    if (n > 4) n = 4;
+    for (int mi = 0; mi < n; mi++) {
+        const ClipMask& m = c.masks[mi];
+        float aspect = m.aspect < 0.15f ? 0.15f : m.aspect;
+        float sz = m.size < 0.04f ? 0.04f : m.size;
+        bool hot = mi == maskWhich;
+        glColor4f(1.0f, 1.0f, 1.0f, hot ? 0.95f : 0.45f);
+        glBegin(GL_LINE_LOOP);
+        float originY = MaskField(m.kind, 0.0f, 0.0f) < 0.0f ? 0.0f : -0.25f;
+        for (int s = 0; s < 64; s++) {
+            float ang = (float)s / 64.0f * 6.2831853f;
+            float dx = cosf(ang), dy = sinf(ang);
+            float lo = 0.0f, hi = 2.6f;
+            for (int k = 0; k < 9; k++) {
+                float mid = (lo + hi) * 0.5f;
+                if (MaskField(m.kind, dx * mid, originY + dy * mid) < 0.0f) lo = mid;
+                else hi = mid;
+            }
+            float u = dx * lo * (sz * aspect) + (0.5f + m.x * 0.5f);
+            float v = (originY + dy * lo) * sz + (0.5f + m.y * 0.5f);
+            float lx = (u - 0.5f) * hw * 2.0f;
+            float ly = (v - 0.5f) * hh * 2.0f;
+            glVertex2f(cx + lx * cs - ly * sn, cy + lx * sn + ly * cs);
+        }
+        glEnd();
+    }
+    glColor4f(1.f, 1.f, 1.f, 1.f);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
+    glDisable(GL_BLEND);
 }
 
 static GLuint gFxKeep = 0;
@@ -8310,7 +8722,7 @@ static void DrawXformChrome(int top, int plate) {
 
 void BlitVideo(ImVec2 p0, ImVec2 p1, GLuint tex, int vw, int vh, ImVec2 clip0, ImVec2 clip1,
                float ox = 0.0f, float oy = 0.0f, float scale = 1.0f, float aspect = 1.0f, float rot = 0.0f, bool blendAlpha = false, float cover = 1.0f,
-               float shade = 0.0f, float shadePx = 0.0f) {
+               float shade = 0.0f, float shadePx = 0.0f, const ClipMask* masks = nullptr, int maskN = 0) {
     if (!tex || vw <= 0 || vh <= 0) return;
     if (cover < 0.0f) cover = 0.0f;
     if (cover > 1.0f) cover = 1.0f;
@@ -8348,10 +8760,11 @@ void BlitVideo(ImVec2 p0, ImVec2 p1, GLuint tex, int vw, int vh, ImVec2 clip0, I
     }
     if (sx1 - sx0 < 1.0f || sy1 - sy0 < 1.0f) return;
 
-    bool graded = activeGrade && BindGrade(*activeGrade, vw, vh, cover);
+    bool masked = masks && maskN > 0 && BindMask(masks, maskN, vw, vh, cover);
+    bool graded = masked || (activeGrade && BindGrade(*activeGrade, vw, vh, cover));
     if (!graded && pglUseProgram) pglUseProgram(0);
     glDisable(GL_DEPTH_TEST);
-    bool useBlend = blendAlpha || cover < 0.999f;
+    bool useBlend = blendAlpha || cover < 0.999f || masked;
     if (useBlend) {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -8381,7 +8794,8 @@ void BlitVideo(ImVec2 p0, ImVec2 p1, GLuint tex, int vw, int vh, ImVec2 clip0, I
         if (graded && pglUseProgram) pglUseProgram(0);
         DrawObjectShadow(sq, shade * cover, shadePx * (areaH / 1080.0f));
         glBindTexture(GL_TEXTURE_2D, tex);
-        if (graded) BindGrade(*activeGrade, vw, vh, cover);
+        if (masked) BindMask(masks, maskN, vw, vh, cover);
+        else if (activeGrade && BindGrade(*activeGrade, vw, vh, cover)) {}
         else if (pglUseProgram) pglUseProgram(0);
         if (useBlend) {
             glEnable(GL_BLEND);
@@ -9382,7 +9796,8 @@ static void DrawBackgroundClip(int clip, ImVec2 view0, ImVec2 view1) {
     float cover = OpacityAt(c, currentTime - c.startTime);
     float ox = c.gsX, oy = c.gsY, sc = c.gsScale, asp = c.gsAspect, rot = c.gsRot;
     PoseClip(c, currentTime, ox, oy, sc, asp, rot, cover);
-    BlitVideo(view0, view1, tex, tw, th, view0, view1, ox, oy, sc, asp, rot, alpha, cover, c.gsShade, c.gsShadeSize);
+    BlitVideo(view0, view1, tex, tw, th, view0, view1, ox, oy, sc, asp, rot, alpha || !c.masks.empty(), cover, c.gsShade, c.gsShadeSize,
+              c.masks.empty() ? nullptr : c.masks.data(), (int)c.masks.size());
     recordFit = rec;
     activeGrade = saved;
 }
@@ -10359,6 +10774,7 @@ bool TimelinePointerBusy() {
     if (colorHolds || (colorOpen && inside(colorRect))) return true;
     if (ovPanelHolds || (ovPanelOpen && inside(ovPanelRect))) return true;
     if (clipFxHolds || (clipFxOpen && inside(clipFxRect))) return true;
+    if (maskHolds || (maskOpen && inside(maskRect))) return true;
     ImGuiContext& g = *GImGui;
     for (int wi = 0; wi < g.Windows.Size; wi++) {
         ImGuiWindow* w = g.Windows[wi];
@@ -10393,6 +10809,7 @@ static void ClearTimelineDrags() {
     ovDragMode = 0;
     ovDragIndex = -1;
     xformDrag = 0;
+    maskDrag = 0;
     CenterDragStop();
     marqueeLive = false;
     marqueeKind = 0;
@@ -10466,7 +10883,7 @@ static bool PanelUnderPointer(bool& keepOv, bool& keepGs) {
     if (!strcmp(n, "Bus grade") || !strcmp(n, "Subtitle") || !strcmp(n, "Subtitle style")
         || !strcmp(n, "Audio Effects") || !strcmp(n, "Clip color") || !strcmp(n, "Library clip")
         || !strcmp(n, "Title") || (strstr(n, "###Title") != nullptr) || !strcmp(n, "Animation")
-        || (strstr(n, "###ClipFx") != nullptr))
+        || (strstr(n, "###ClipFx") != nullptr) || (strstr(n, "###Mask") != nullptr))
         return true;
     return false;
 }
@@ -12404,6 +12821,9 @@ void ClearProject() {
     ovPanelOpen = false;
     clipFxOpen = false;
     clipFxClip = -1;
+    maskOpen = false;
+    maskClip = -1;
+    maskDrag = 0;
     draggingOv = -1;
     trimmingOv = -1;
     currentTime = 0;
@@ -12579,6 +12999,10 @@ bool SaveProject(const std::string& path) {
                     o.kind, o.x, o.y, o.scale, o.rot, o.opacity, o.amount, o.dir < 0 ? -1 : 1,
                     o.knob[0], o.knob[1], o.knob[2], o.knob[3]);
         }
+        for (const ClipMask& m : c.masks) {
+            fprintf(f, "W %d %.4f %.4f %.4f %.4f %.4f %.4f\n",
+                    m.kind, m.x, m.y, m.size, m.aspect, m.feather, m.blur);
+        }
     }
     for (const auto& b : bus) {
         fprintf(f, "B %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n",
@@ -12700,6 +13124,7 @@ static Clip ClipWithoutFx(const Clip& s) {
     d.animZoom0 = s.animZoom0;
     d.animIn = s.animIn;
     d.picFx = s.picFx;
+    d.masks = s.masks;
     return d;
 }
 
@@ -13174,6 +13599,21 @@ bool LoadProject(const std::string& path) {
                 o.dir = dir < 0 ? -1 : 1;
                 for (int k = 0; k < 4; k++) o.knob[k] = Clamp01(o.knob[k]);
                 if ((int)clips.back().picFx.size() < 8) clips.back().picFx.push_back(o);
+            }
+        } else if (line[0] == 'W' && line[1] == ' ' && !clips.empty()) {
+            ClipMask m;
+            int n = sscanf(line, "W %d %f %f %f %f %f %f", &m.kind, &m.x, &m.y, &m.size, &m.aspect, &m.feather, &m.blur);
+            if (n >= 5) {
+                if (m.kind < 0 || m.kind > 7) m.kind = 0;
+                if (m.size < 0.04f) m.size = 0.04f;
+                if (m.size > 1.6f) m.size = 1.6f;
+                if (m.aspect < 0.15f) m.aspect = 0.15f;
+                if (m.aspect > 4.0f) m.aspect = 4.0f;
+                if (m.feather < 0.0f) m.feather = 0.0f;
+                if (m.feather > 0.45f) m.feather = 0.45f;
+                if (m.blur < 0.0f) m.blur = 0.0f;
+                if (m.blur > 1.0f) m.blur = 1.0f;
+                if ((int)clips.back().masks.size() < 4) clips.back().masks.push_back(m);
             }
         } else if (line[0] == 'G' && line[1] == ' ' && !clips.empty()) {
             float a, b, c, d, e, f0, g0, h;
@@ -14091,6 +14531,9 @@ int main(int argc, char* argv[]) {
                         selection.clear();
                         clipFxOpen = false;
                         clipFxClip = -1;
+                        maskOpen = false;
+                        maskClip = -1;
+                        maskDrag = 0;
 #ifdef HAVE_FFMPEG
                         playingClip = -1;
                         playingClipB = -1;
@@ -14497,6 +14940,59 @@ int main(int argc, char* argv[]) {
             ImGui::EndChild();
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("Masking")) {
+            ImGui::TextDisabled("Drag onto a video. Outside the shape is clear.");
+            ImGui::BeginChild("libmask", ImVec2(0, 0), false, ImGuiWindowFlags_AlwaysVerticalScrollbar);
+            float gap = 6.0f;
+            float cellW = std::max(70.0f, (ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f);
+            float thumbH = cellW * 9.0f / 16.0f;
+            for (int kind = 0; kind < 8; kind++) {
+                if (kind % 3 != 0) ImGui::SameLine(0, gap);
+                ImGui::PushID(7000 + kind);
+                ImGui::BeginGroup();
+                ImGui::InvisibleButton("##maskcard", ImVec2(cellW, thumbH));
+                ImDrawList* dl = ImGui::GetWindowDrawList();
+                ImVec2 p0 = ImGui::GetItemRectMin();
+                ImVec2 p1 = ImGui::GetItemRectMax();
+                dl->AddRectFilled(p0, p1, IM_COL32(16, 16, 20, 255), 2.0f);
+                ImVec2 c((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f);
+                float rx = (p1.x - p0.x) * 0.28f;
+                float ry = (p1.y - p0.y) * 0.32f;
+                ImU32 col = IM_COL32(236, 236, 240, 255);
+                if (kind == 0) dl->AddCircleFilled(c, rx, col, 32);
+                else if (kind == 1) {
+                    dl->AddCircleFilled(ImVec2(c.x - rx * 0.45f, c.y - ry * 0.25f), rx * 0.52f, col, 16);
+                    dl->AddCircleFilled(ImVec2(c.x + rx * 0.45f, c.y - ry * 0.25f), rx * 0.52f, col, 16);
+                    dl->AddTriangleFilled(ImVec2(c.x - rx, c.y), ImVec2(c.x + rx, c.y), ImVec2(c.x, c.y + ry), col);
+                } else if (kind == 2) dl->AddRectFilled(ImVec2(c.x - rx * 1.3f, c.y - ry * 0.28f), ImVec2(c.x + rx * 1.3f, c.y + ry * 0.28f), col, 4.0f);
+                else if (kind == 3) {
+                    dl->AddQuadFilled(ImVec2(c.x, c.y - ry), ImVec2(c.x + rx, c.y), ImVec2(c.x, c.y + ry), ImVec2(c.x - rx, c.y), col);
+                } else if (kind == 4) {
+                    dl->AddCircleFilled(c, rx * 0.35f, col, 12);
+                    for (int s = 0; s < 5; s++) {
+                        float a = -1.5708f + s * 6.28318f / 5.0f;
+                        dl->AddTriangleFilled(c, ImVec2(c.x + cosf(a - 0.25f) * rx * 0.45f, c.y + sinf(a - 0.25f) * ry * 0.45f),
+                                              ImVec2(c.x + cosf(a) * rx, c.y + sinf(a) * ry), col);
+                    }
+                } else if (kind == 5) dl->AddRectFilled(ImVec2(c.x - rx, c.y - ry * 0.8f), ImVec2(c.x + rx, c.y + ry * 0.8f), col, 8.0f);
+                else if (kind == 6) dl->AddRectFilled(ImVec2(c.x - rx * 0.28f, c.y - ry), ImVec2(c.x + rx * 0.28f, c.y + ry), col, 3.0f);
+                else {
+                    dl->AddCircleFilled(c, rx, col, 24);
+                    dl->AddRectFilled(ImVec2(c.x - rx, c.y), ImVec2(c.x + rx, c.y + ry), col);
+                }
+                dl->AddRect(p0, p1, IM_COL32(90, 90, 100, 255), 2.0f);
+                ImGui::TextUnformatted(MaskName(kind));
+                ImGui::EndGroup();
+                if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+                    ImGui::SetDragDropPayload("MASK", &kind, sizeof(int));
+                    ImGui::TextUnformatted(MaskName(kind));
+                    ImGui::EndDragDropSource();
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
         }
         ImGui::EndChild();
@@ -14523,9 +15019,10 @@ int main(int argc, char* argv[]) {
             ovDragMode = 0;
             ovDragIndex = -1;
             xformDrag = 0;
+            maskDrag = 0;
             CenterDragStop();
         } else if (ovDragMode == 0 || !ImGui::IsMouseDown(0)) {
-            if (!ImGui::IsMouseDown(0)) { ovDragMode = 0; ovDragIndex = -1; xformDrag = 0; CenterDragStop(); }
+            if (!ImGui::IsMouseDown(0)) { ovDragMode = 0; ovDragIndex = -1; xformDrag = 0; maskDrag = 0; CenterDragStop(); }
         }
         if (!xformOpen) {
             xformDrag = 0;
@@ -14550,6 +15047,8 @@ int main(int argc, char* argv[]) {
                     int hit = HitXform(xformClip, topClip, m);
                     if (hit) xformDrag = hit;
                 }
+                if (ovDragMode == 0 && xformDrag == 0 && maskOpen && maskClip >= 0 && maskClip < (int)clips.size() && !clips[maskClip].masks.empty())
+                    maskDrag = 1;
 #endif
             }
         } else if (!TimelinePointerBusy() && ovDragMode && ImGui::IsMouseDown(0) && ovDragIndex >= 0 && ovDragIndex < (int)gOverlays.size()) {
@@ -14613,6 +15112,20 @@ int main(int argc, char* argv[]) {
             }
         }
 #ifdef HAVE_FFMPEG
+        else if (!TimelinePointerBusy() && maskOpen && maskDrag && ImGui::IsMouseDown(0)
+                 && maskClip >= 0 && maskClip < (int)clips.size() && !clips[maskClip].masks.empty()) {
+            if (maskWhich < 0 || maskWhich >= (int)clips[maskClip].masks.size()) maskWhich = 0;
+            ClipMask& m = clips[maskClip].masks[maskWhich];
+            float fw = std::max(1.0f, previewFrameMax.x - previewFrameMin.x);
+            float fh = std::max(1.0f, previewFrameMax.y - previewFrameMin.y);
+            ImGuiIO& pio = ImGui::GetIO();
+            m.x += pio.MouseDelta.x / (fw * 0.5f);
+            m.y += pio.MouseDelta.y / (fh * 0.5f);
+            if (m.x < -1.5f) m.x = -1.5f;
+            if (m.x > 1.5f) m.x = 1.5f;
+            if (m.y < -1.5f) m.y = -1.5f;
+            if (m.y > 1.5f) m.y = 1.5f;
+        }
         else if (!TimelinePointerBusy() && xformOpen && xformDrag && ImGui::IsMouseDown(0)) {
             DragXform(xformClip, topClip);
         }
@@ -15226,6 +15739,7 @@ int main(int argc, char* argv[]) {
                 const ImGuiPayload* trans = (payload || solid || t >= 3) ? nullptr : ImGui::AcceptDragDropPayload("TRANS");
                 const ImGuiPayload* anim = (payload || solid || trans || t >= 3) ? nullptr : ImGui::AcceptDragDropPayload("ANIM");
                 const ImGuiPayload* fxkind = (payload || solid || trans || anim || t >= 3) ? nullptr : ImGui::AcceptDragDropPayload("FXKIND");
+                const ImGuiPayload* maskpl = (payload || solid || trans || anim || fxkind || t >= 3) ? nullptr : ImGui::AcceptDragDropPayload("MASK");
                 int mid = -1;
                 if (payload) mid = *(const int*)payload->Data;
                 else if (solid) mid = EnsureSolidMedia(*(const int*)solid->Data);
@@ -15272,6 +15786,26 @@ int main(int argc, char* argv[]) {
                         clipFxOpen = true;
                         openedPanelThisFrame = true;
                         previewStatus = std::string(OverlayKindName(fx.kind)) + " on this clip";
+                        break;
+                    }
+                } else if (maskpl && maskpl->DataSize == (int)sizeof(int)) {
+                    int kind = *(const int*)maskpl->Data;
+                    ImVec2 m = ImGui::GetMousePos();
+                    for (int i = (int)clips.size() - 1; i >= 0; --i) {
+                        if (clips[i].track != t) continue;
+                        float x = trackStart.x + clips[i].startTime * pixelsPerSecond;
+                        float w = std::max(24.0f, clips[i].duration * pixelsPerSecond);
+                        if (m.x < x || m.x > x + w || m.y < trackStart.y || m.y > trackStart.y + kBodyH) continue;
+                        if ((int)clips[i].masks.size() >= 4) break;
+                        ClipMask mk;
+                        MaskDefaults(mk, kind);
+                        clips[i].masks.push_back(mk);
+                        SelectOnly(i);
+                        maskClip = i;
+                        maskWhich = (int)clips[i].masks.size() - 1;
+                        maskOpen = true;
+                        openedPanelThisFrame = true;
+                        previewStatus = std::string(MaskName(kind)) + " mask";
                         break;
                     }
                 }
@@ -15324,6 +15858,12 @@ int main(int argc, char* argv[]) {
                         float x1 = (k + 1 == nfx) ? cp1.x : x0 + bw;
                         tdl->AddRectFilled(ImVec2(x0, cp0.y), ImVec2(x1, by), FxLaneColor(clips[i].picFx[k].kind));
                     }
+                }
+                if (t < 3 && !clips[i].masks.empty()) {
+                    float y0 = clips[i].picFx.empty() ? cp0.y : cp0.y + 8.0f;
+                    float y1 = y0 + 5.0f;
+                    if (y1 > cp1.y) y1 = cp1.y;
+                    tdl->AddRectFilled(ImVec2(cp0.x, y0), ImVec2(cp1.x, y1), IM_COL32(186, 146, 214, 230));
                 }
                 if (audioLane) {
                     DrawClipBody(tdl, cp0, cp1, clips[i]);
@@ -15400,6 +15940,13 @@ int main(int argc, char* argv[]) {
                             }
                             ImGui::SetTooltip("%s", tip.c_str());
                         }
+                        if (!clips[i].masks.empty() && !edge) {
+                            float y0 = clips[i].picFx.empty() ? cp0.y : cp0.y + 8.0f;
+                            if (my >= y0 && my < y0 + 6.0f) {
+                                ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+                                ImGui::SetTooltip("Mask");
+                            }
+                        }
                     } else if (edge) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
                     if (!audioLane && !onArrow && edge && my < wp0.y && ImGui::IsKeyDown(ImGuiKey_LeftShift)) ImGui::SetTooltip("Opacity");
                     bool volEdge = edge && (audioLane || (open && my >= wp0.y));
@@ -15451,6 +15998,17 @@ int main(int argc, char* argv[]) {
                             clipFxOpen = true;
                             openedPanelThisFrame = true;
                             break;
+                        }
+                        if (!clips[i].masks.empty()) {
+                            float y0 = clips[i].picFx.empty() ? cp0.y : cp0.y + 8.0f;
+                            if (mouse.y >= y0 && mouse.y < y0 + 6.0f && (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1))) {
+                                SelectOnly(i);
+                                maskClip = i;
+                                maskWhich = 0;
+                                maskOpen = true;
+                                openedPanelThisFrame = true;
+                                break;
+                            }
                         }
                     }
                     bool onArrow = t < 3 && AudioArrowHit(cp0, cp1, mouse);
@@ -16175,6 +16733,12 @@ int main(int argc, char* argv[]) {
                         }
                         ImGui::EndMenu();
                     }
+                    if (ImGui::MenuItem("Mask")) {
+                        maskClip = contextClip;
+                        maskWhich = 0;
+                        maskOpen = true;
+                        openedPanelThisFrame = true;
+                    }
                 }
                 if (ImGui::BeginMenu("Speed")) {
                     const float speeds[] = {1.0f, 1.1f, 1.25f, 1.5f, 1.75f, 2.0f};
@@ -16796,6 +17360,59 @@ int main(int argc, char* argv[]) {
                 if (!open) clipFxOpen = false;
             }
         }
+        maskHolds = false;
+        if (maskOpen) {
+            if (maskClip < 0 || maskClip >= (int)clips.size() || clips[maskClip].track >= 3) maskOpen = false;
+            else {
+                PlacePanel(220.0f);
+                bool open = true;
+                if (ClickOutsidePanels()) open = false;
+                Clip& card = clips[maskClip];
+                if (ImGui::Begin("Mask###Mask", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
+                    if (card.masks.empty()) ImGui::TextDisabled("No mask on this clip");
+                    for (int k = 0; k < (int)card.masks.size();) {
+                        ImGui::PushID(4000 + k);
+                        bool on = k == maskWhich;
+                        if (ImGui::Selectable(MaskName(card.masks[k].kind), on)) maskWhich = k;
+                        SliderTyped("Size", &card.masks[k].size, 0.08f, 1.6f, "%.2f");
+                        SliderTyped("Aspect", &card.masks[k].aspect, 0.25f, 3.0f, "%.2f");
+                        SliderTyped("Edge", &card.masks[k].feather, 0.0f, 0.45f, "%.2f");
+                        SliderTyped("Blur", &card.masks[k].blur, 0.0f, 1.0f, "%.2f");
+                        SliderTyped("Position X", &card.masks[k].x, -1.5f, 1.5f, "%.2f");
+                        SliderTyped("Position Y", &card.masks[k].y, -1.5f, 1.5f, "%.2f");
+                        if (ImGui::Button("Remove")) {
+                            card.masks.erase(card.masks.begin() + k);
+                            if (maskWhich >= (int)card.masks.size()) maskWhich = (int)card.masks.size() - 1;
+                            ImGui::PopID();
+                            continue;
+                        }
+                        if (k + 1 < (int)card.masks.size()) ImGui::Separator();
+                        ImGui::PopID();
+                        k++;
+                    }
+                    if ((int)card.masks.size() < 4) {
+                        ImGui::Separator();
+                        ImGui::TextUnformatted("Add");
+                        for (int kind = 0; kind < 8; kind++) {
+                            if (kind % 4 != 0) ImGui::SameLine();
+                            if (ImGui::SmallButton(MaskName(kind))) {
+                                ClipMask mk;
+                                MaskDefaults(mk, kind);
+                                card.masks.push_back(mk);
+                                maskWhich = (int)card.masks.size() - 1;
+                            }
+                        }
+                    }
+                    ImGui::TextDisabled("Drag the shape in the preview.");
+                    ImVec2 w0 = ImGui::GetWindowPos();
+                    maskRect = ImVec4(w0.x, w0.y, w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
+                    maskHolds = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem)
+                        || (ImGui::IsWindowFocused() && ImGui::IsAnyItemActive());
+                }
+                ImGui::End();
+                if (!open) maskOpen = false;
+            }
+        }
         if (floatMediaOpen) {
             if (floatMedia < 0 || floatMedia >= (int)media.size()) floatMediaOpen = false;
             else {
@@ -17006,7 +17623,8 @@ int main(int argc, char* argv[]) {
                 if (pc) PoseClip(*pc, currentTime, ox, oy, sc, asp, rot, cover);
                 bool png = pc && ClipUsesPngAlpha(*pc);
                 BlitVideo(view0, view1, player->texture, player->width, player->height, view0, view1,
-                          ox, oy, sc, asp, rot, png, cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f);
+                          ox, oy, sc, asp, rot, png || (pc && !pc->masks.empty()), cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f,
+                          (pc && !pc->masks.empty()) ? pc->masks.data() : nullptr, pc ? (int)pc->masks.size() : 0);
             }
         } else if (player && player->hasFrame && player->texture) {
             const Clip* pc = nullptr;
@@ -17021,7 +17639,8 @@ int main(int argc, char* argv[]) {
             if (pc) PoseClip(*pc, currentTime, ox, oy, sc, asp, rot, cover);
             bool png = pc && ClipUsesPngAlpha(*pc);
             BlitVideo(view0, view1, player->texture, player->width, player->height, view0, view1,
-                      ox, oy, sc, asp, rot, png, cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f);
+                      ox, oy, sc, asp, rot, png || (pc && !pc->masks.empty()), cover, pc ? pc->gsShade : 0.0f, pc ? pc->gsShadeSize : 0.0f,
+                      (pc && !pc->masks.empty()) ? pc->masks.data() : nullptr, pc ? (int)pc->masks.size() : 0);
         }
         paintClipFx(topClip);
         activeGrade = nullptr;
@@ -17100,9 +17719,11 @@ int main(int argc, char* argv[]) {
                 float ox = pc.gsX, oy = pc.gsY, sc = pc.gsScale, asp = pc.gsAspect, rot = pc.gsRot;
                 PoseClip(pc, currentTime, ox, oy, sc, asp, rot, cover);
                 BlitVideo(view0, view1, media[mid].thumb, media[mid].thumbW, media[mid].thumbH, view0, view1,
-                          ox, oy, sc, asp, rot, true, cover, pc.gsShade, pc.gsShadeSize);
+                          ox, oy, sc, asp, rot, true, cover, pc.gsShade, pc.gsShadeSize,
+                          pc.masks.empty() ? nullptr : pc.masks.data(), (int)pc.masks.size());
             }
         }
+        DrawMaskGuides(view0, view1);
         DrawPreviewTitles(view0, view1);
         DrawPreviewSubs(view0, view1);
         if (previewFrameValid) {
