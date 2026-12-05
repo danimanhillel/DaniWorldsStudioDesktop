@@ -325,14 +325,14 @@ the `K` line. Old projects omit it.
   use this cache, and it must not buffer full-resolution frames.
 - `PrefetchUpcoming` looks 8s ahead for the next picture change on any channel
   (the clip underneath when this one ends, or a clip that cuts in on top).
-  It parks `playerNext` at the **media time of the handoff** (`cutMedia`),
-  seeks only when that decoder has no frame or is already past the cut, and
-  then walks at most 3 frames per tick. It does **not** skip the decoder just
-  because `Covered()` is true. Skip it only when `gRam.Has` has the handoff
-  frame. Audio for a clip that starts within 8s is opened then, not on the cut.
+  It does **not** open a decoder on the UI thread. The cache thread fills
+  that clip. Audio for a clip that starts within 8s is still opened then.
 - At the cut, `EnsurePlayerForClip` shows the cached frame, or promotes
   `playerUnder` / `playerB` / `playerNext` when that player is already on the
-  clip. It does **not** walk hundreds of frames on the UI thread, and it does
+  clip. If the decoder it would replace is still on screen underneath, that
+  decoder is parked into `playerB` or `playerUnder` and keeps stepping. The
+  new clip is not opened on the UI thread while that parked decoder is live.
+  It does **not** walk hundreds of frames on the UI thread, and it does
   **not** `GrabFrame` a decoder that is still the previous file
   (`playerFileId`). A same-file cut seeks only when the source times do not
   meet. Audio for a clip that starts at the cut is opened before the cut.

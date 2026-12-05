@@ -1299,6 +1299,16 @@ struct PreviewRam {
         return false;
     }
 
+    bool BusyNear(int media, float t) {
+        if (media < 0) return false;
+        std::lock_guard<std::mutex> lk(mu);
+        if (decoding.load() == media && t >= activeFrom - 0.25f && t <= activeTo + 0.25f) return true;
+        if ((busy || hasTask) && pending.media == media && t >= pending.from - 0.25f && t <= pending.to + 0.25f) return true;
+        if (aheadBusy && aheadMedia == media && t >= aheadFrom - 0.25f && t <= aheadTo + 0.25f) return true;
+        if (hasAhead && aheadPending.media == media && t >= aheadPending.from - 0.25f && t <= aheadPending.to + 0.25f) return true;
+        return false;
+    }
+
     int Percent() const { return pct.load(); }
     bool MemoryFull() const { return stalled.load() && pct.load() < 99; }
 
@@ -7845,10 +7855,10 @@ void SyncPreview(int topClip, float dt) {
         PumpAudio();
         return;
     }
-    if (playing && gRam.BusyOn(mid)) {
+    if (playing && gRam.BusyNear(mid, mediaT)) {
         if (playerFileId == mid && player->fmtCtx && player->lastPts >= 0.0) {
             float behind = mediaT - (float)player->lastPts;
-            if (behind > 0.0005f && behind < 0.08f) player->GrabFrame();
+            if (behind > 0.02f && behind < 0.50f) player->GrabFrame();
         }
         PumpAudio();
         return;
@@ -7919,7 +7929,13 @@ static void SyncHeld(VideoPlayer*& slot, int& slotClip, int& slotMedia, float& s
         bool close = image || std::fabs((float)slot->lastPts - mediaT) <= 0.045f;
         if (close) return;
     }
-    if (isPlaying && gRam.BusyOn(mid)) return;
+    if (isPlaying && gRam.BusyNear(mid, mediaT)) {
+        if (slot->fmtCtx && slot->lastPts >= 0.0) {
+            float behind = mediaT - (float)slot->lastPts;
+            if (behind > 0.02f && behind < 0.50f) slot->GrabFrame();
+        }
+        return;
+    }
     bool sideReady = slot->fmtCtx || (slot->still && slot->hasFrame);
     if (slotClip != clipIdx || slotMedia != mid || !sideReady) {
         if (playerNext && nextClipIdx == clipIdx && nextMediaId == mid && playerNext->fmtCtx && playerNext->hasFrame) {
@@ -11866,6 +11882,41 @@ void DrawPlaceholder(ImDrawList* dl, ImVec2 p0, ImVec2 p1, const MediaItem& m) {
     dl->AddText(ImVec2(p0.x + (p1.x - p0.x - ts.x) * 0.5f, p0.y + (p1.y - p0.y - ts.y) * 0.35f), IM_COL32(255, 255, 255, 230), icon);
 }
 
+static bool ParkLiveDecoder() {
+#ifdef HAVE_FFMPEG
+    if (!player || playingClip < 0 || playingClip >= (int)clips.size()) return false;
+    if (!player->hasFrame || !(player->fmtCtx || player->still)) return false;
+    const Clip& c = clips[playingClip];
+    if (c.track >= 3) return false;
+    if (currentTime < c.startTime || currentTime >= c.startTime + c.duration) return false;
+    auto hold = [&](VideoPlayer*& slot, int& slotClip, int& slotMedia, float& slotShown) -> bool {
+        if (slot == player) return false;
+        if (slot && slotClip == playingClip && slot->hasFrame) {
+            player->Close();
+            playingClip = -1;
+            playingMediaId = -1;
+            playerFileId = -1;
+            return true;
+        }
+        if (slot && slotClip >= 0 && (slot->fmtCtx || slot->hasFrame)) return false;
+        if (slot) { slot->Close(); delete slot; }
+        slot = player;
+        player = new VideoPlayer();
+        slotClip = playingClip;
+        slotMedia = playingMediaId;
+        slotShown = shownLocal;
+        playingClip = -1;
+        playingMediaId = -1;
+        playerFileId = -1;
+        return true;
+    };
+    if (hold(playerB, playingClipB, playingMediaIdB, shownLocalB)) return true;
+    return hold(playerUnder, playingClipUnder, playingMediaIdUnder, shownLocalUnder);
+#else
+    return false;
+#endif
+}
+
 void EnsurePlayerForClip(int clipIdx) {
 #ifdef HAVE_FFMPEG
     if (clipIdx < 0 || clipIdx >= (int)clips.size()) return;
@@ -11929,7 +11980,8 @@ void EnsurePlayerForClip(int clipIdx) {
     bool nextClose = playerNext && nextClipIdx == clipIdx && nextMediaId == mid && playerNext->fmtCtx && playerNext->hasFrame
         && playerNext->lastPts >= 0.0 && std::fabs((float)playerNext->lastPts - mediaT) <= 0.20f;
     auto adoptNext = [&]() {
-        if (player) { player->Close(); delete player; }
+        if (playingClip != clipIdx) ParkLiveDecoder();
+        if (player && player != playerNext) { player->Close(); delete player; }
         player = playerNext;
         playerNext = nullptr;
         nextMediaId = -1;
@@ -11945,9 +11997,11 @@ void EnsurePlayerForClip(int clipIdx) {
     }
     if (!player) player = new VideoPlayer();
     if (!(playerFileId == mid && player->fmtCtx)) {
+        if (playingClip != clipIdx) ParkLiveDecoder();
         if (gRam.Present(player, mid, mediaT)) {
             playingClip = clipIdx;
             playingMediaId = mid;
+            playerFileId = mid;
             shownLocal = mediaT;
             return;
         }
@@ -11961,6 +12015,13 @@ void EnsurePlayerForClip(int clipIdx) {
         catchUp(player);
         playingClip = clipIdx;
         playingMediaId = mid;
+        return;
+    }
+    if (playingClip != clipIdx) ParkLiveDecoder();
+    bool bgLive = (playerB && playerB->hasFrame && playingClipB >= 0)
+        || (playerUnder && playerUnder->hasFrame && playingClipUnder >= 0);
+    if (isPlaying && bgLive && !image && !gRam.Has(mid, mediaT)) {
+        previewStatus = "Opening...";
         return;
     }
     previewStatus = "Opening...";
@@ -12064,11 +12125,7 @@ void PrefetchUpcoming(int top) {
         if (std::fabs((curMedia + lead * curSpeed) - cutMedia) < 0.20f) return;
     }
     if (!playerNext) playerNext = new VideoPlayer();
-    if (nextMediaId != mid || !(playerNext->fmtCtx || playerNext->still)) {
-        if (!playerNext->Open(media[mid].path)) return;
-        nextMediaId = mid;
-        nextClipIdx = -1;
-    }
+    if (nextMediaId != mid || !(playerNext->fmtCtx || playerNext->still)) return;
     if (image || playerNext->still) {
         if (!playerNext->hasFrame) playerNext->GrabFrame();
         if (playerNext->hasFrame) nextClipIdx = best;
