@@ -141,7 +141,7 @@ In order, they asked for and accepted:
     back. A transition is not applied to every overlap. The **Transitions**
     tab (after Solids, child `libtrans`) is the only way in: select two clips
     that overlap on different video channels, then drag the card onto V1, V2,
-    or V3 (`TRANS` payload, index into `FxAt`). `ApplyFxToSelection` pairs the two selected clips that actually overlap, even when a third clip overlaps one of them for longer. It stores `fxOut` on the lower-track clip and `fxDur` as that overlap length. `FxPartner` matches that length, so playback uses the same pair. The overlap is drawn on both bars (amber band, both edges). Click that band to select the transition (white frame). Delete or Backspace clears `fxOut` on both clips and does not delete the clips. A transition under a clip that does not fill the frame still plays behind it, in preview and export. `TransitionForClip` returns true only when that pair has a known `fxOut`
+    or V3 (`TRANS` payload, index into `FxAt`). `ApplyFxToSelection` gives every overlapping pair in the selection its own transition. A clip stores only one `fxOut`, so if it already carries one the other clip of that pair stores it. `fxDur` is that pair's overlap. `PairCarrier` matches the length. `TransitionForClip` uses the pair whose overlap contains the playhead, so a clip that overlaps two others plays both, at their own times. Every such overlap is drawn on both bars (amber band). Click that band to select it (white frame). Delete or Backspace clears `fxOut` only on the clip that carries that band, and does not delete the clips. A transition under a clip that does not fill the frame still plays behind it, in preview and export. `TransitionForClip` returns true only when that pair has a known `fxOut`
     and `t` is inside `[overlapStart, overlapEnd)`. A is the earlier clip,
     B the later one. At `t >= overlapEnd` it returns false and the survivor
     plays on the normal player. `drive` stays on B for the whole overlap so
@@ -318,8 +318,9 @@ the `K` line. Old projects omit it.
   before it. A clip that reaches the end of its audio does not seek again.
 - The clip that is actually on screen is cached before the one underneath it.
   While playing, no decoder walks more than 4 frames on the UI thread. A cache
-  hit shows that frame. A miss still steps the decoder, so the picture does not
-  freeze on the last cached frame.
+  hit shows that frame. If the cache worker is already reading that file, playback
+  does not seek it again on the UI thread (that seek was the hitch on the first
+  run). A miss still steps the decoder when the cache is not reading it.
 - `gRam.Tick` is skipped while export or ASR is running. Export does **not**
   use this cache, and it must not buffer full-resolution frames.
 - `PrefetchUpcoming` looks 8s ahead for the next picture change on any channel

@@ -1264,6 +1264,16 @@ struct PreviewRam {
         return std::fabs(s.frames[best].pts - mediaT) <= 0.20f;
     }
 
+    bool BusyOn(int media) {
+        if (media < 0) return false;
+        if (decoding.load() == media) return true;
+        std::lock_guard<std::mutex> lk(mu);
+        if ((busy || hasTask) && pending.media == media) return true;
+        if (aheadMedia == media) return true;
+        if (hasAhead && aheadPending.media == media) return true;
+        return false;
+    }
+
     int Percent() const { return pct.load(); }
     bool MemoryFull() const { return stalled.load() && pct.load() < 99; }
 
@@ -7422,6 +7432,14 @@ void SyncPreview(int topClip, float dt) {
         PumpAudio();
         return;
     }
+    if (playing && gRam.BusyOn(mid)) {
+        if (playerFileId == mid && player->fmtCtx && player->lastPts >= 0.0) {
+            float behind = mediaT - (float)player->lastPts;
+            if (behind > 0.0005f && behind < 0.08f) player->GrabFrame();
+        }
+        PumpAudio();
+        return;
+    }
     if (playerFileId != mid) {
         EnsurePlayerForClip(topClip);
         if (player && gRam.Present(player, mid, mediaT)) {
@@ -7488,6 +7506,7 @@ static void SyncHeld(VideoPlayer*& slot, int& slotClip, int& slotMedia, float& s
         bool close = image || std::fabs((float)slot->lastPts - mediaT) <= 0.045f;
         if (close) return;
     }
+    if (isPlaying && gRam.BusyOn(mid)) return;
     bool sideReady = slot->fmtCtx || (slot->still && slot->hasFrame);
     if (slotClip != clipIdx || slotMedia != mid || !sideReady) {
         if (playerNext && nextClipIdx == clipIdx && nextMediaId == mid && playerNext->fmtCtx && playerNext->hasFrame) {
@@ -10533,9 +10552,12 @@ int FxPartner(int i) {
         float t0 = 0, t1 = 0;
         float ov = ClipOverlap(i, j, t0, t1);
         if (ov < 0.05f) continue;
-        int owner = (clips[i].track <= clips[j].track) ? i : j;
-        if (!FxKnownClip(owner) && !FxKnownClip(i) && !FxKnownClip(j)) continue;
-        int carrier = FxKnownClip(owner) ? owner : (FxKnownClip(i) ? i : j);
+        int lower = (clips[i].track <= clips[j].track) ? i : j;
+        int higher = (lower == i) ? j : i;
+        int carrier = -1;
+        if (FxKnownClip(lower) && std::fabs(clips[lower].fxDur - ov) <= 0.15f) carrier = lower;
+        else if (FxKnownClip(higher) && std::fabs(clips[higher].fxDur - ov) <= 0.15f) carrier = higher;
+        if (carrier < 0) continue;
         float score = std::fabs(ov - clips[carrier].fxDur);
         score += std::abs(clips[j].track - clips[i].track) * 0.0001f;
         if (score < bestScore) {
@@ -10546,34 +10568,65 @@ int FxPartner(int i) {
     return best;
 }
 
+static int PairCarrier(int i, int j) {
+    float t0 = 0, t1 = 0;
+    float ov = ClipOverlap(i, j, t0, t1);
+    if (ov < 0.05f) return -1;
+    int lower = (clips[i].track <= clips[j].track) ? i : j;
+    int higher = (lower == i) ? j : i;
+    if (FxKnownClip(lower) && std::fabs(clips[lower].fxDur - ov) <= 0.15f) return lower;
+    if (FxKnownClip(higher) && std::fabs(clips[higher].fxDur - ov) <= 0.15f) return higher;
+    return -1;
+}
+
 static bool TransitionMarkBox(int clip, ImVec2 cp0, ImVec2 cp1, ImVec2& a, ImVec2& b, int& owner) {
     owner = -1;
-    int other = FxPartner(clip);
-    if (other < 0) return false;
-    float t0 = 0, t1 = 0;
-    if (ClipOverlap(clip, other, t0, t1) < 0.05f) return false;
-    float x0 = cp0.x + (t0 - clips[clip].startTime) * pixelsPerSecond;
-    float x1 = cp0.x + (t1 - clips[clip].startTime) * pixelsPerSecond;
-    if (x0 < cp0.x) x0 = cp0.x;
-    if (x1 > cp1.x) x1 = cp1.x;
-    if (x1 - x0 < 3.0f) return false;
-    a = ImVec2(x0, cp0.y);
-    b = ImVec2(x1, cp1.y);
-    owner = (clips[clip].track <= clips[other].track) ? clip : other;
-    if (!FxKnownClip(owner)) owner = FxKnownClip(clip) ? clip : other;
-    return owner >= 0;
+    if (clip < 0 || clip >= (int)clips.size()) return false;
+    float mx = ImGui::GetMousePos().x;
+    bool found = false;
+    for (int j = 0; j < (int)clips.size(); j++) {
+        if (j == clip || clips[j].track >= 3 || clips[j].track == clips[clip].track) continue;
+        int carrier = PairCarrier(clip, j);
+        if (carrier < 0) continue;
+        float t0 = 0, t1 = 0;
+        if (ClipOverlap(clip, j, t0, t1) < 0.05f) continue;
+        float x0 = cp0.x + (t0 - clips[clip].startTime) * pixelsPerSecond;
+        float x1 = cp0.x + (t1 - clips[clip].startTime) * pixelsPerSecond;
+        if (x0 < cp0.x) x0 = cp0.x;
+        if (x1 > cp1.x) x1 = cp1.x;
+        if (x1 - x0 < 3.0f) continue;
+        if (!found || (mx >= x0 && mx <= x1)) {
+            a = ImVec2(x0, cp0.y);
+            b = ImVec2(x1, cp1.y);
+            owner = carrier;
+            found = true;
+            if (mx >= x0 && mx <= x1) return true;
+        }
+    }
+    return found;
 }
 
 static void DrawTransitionMark(ImDrawList* dl, ImVec2 cp0, ImVec2 cp1, int clip) {
-    if (!dl) return;
-    ImVec2 a, b;
-    int owner = -1;
-    if (!TransitionMarkBox(clip, cp0, cp1, a, b, owner)) return;
-    bool on = owner == selectedFx;
-    dl->AddRectFilled(a, b, on ? IM_COL32(255, 210, 90, 180) : IM_COL32(255, 168, 32, 120));
-    dl->AddLine(ImVec2(a.x, a.y), ImVec2(a.x, b.y), IM_COL32(255, 220, 140, 255), 2.0f);
-    dl->AddLine(ImVec2(b.x, a.y), ImVec2(b.x, b.y), IM_COL32(255, 220, 140, 255), 2.0f);
-    if (on) dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), 0.0f, 0, 2.0f);
+    if (!dl || clip < 0 || clip >= (int)clips.size()) return;
+    for (int j = 0; j < (int)clips.size(); j++) {
+        if (j == clip || clips[j].track >= 3 || clips[j].track == clips[clip].track) continue;
+        int carrier = PairCarrier(clip, j);
+        if (carrier < 0) continue;
+        float t0 = 0, t1 = 0;
+        if (ClipOverlap(clip, j, t0, t1) < 0.05f) continue;
+        float x0 = cp0.x + (t0 - clips[clip].startTime) * pixelsPerSecond;
+        float x1 = cp0.x + (t1 - clips[clip].startTime) * pixelsPerSecond;
+        if (x0 < cp0.x) x0 = cp0.x;
+        if (x1 > cp1.x) x1 = cp1.x;
+        if (x1 - x0 < 3.0f) continue;
+        ImVec2 a(x0, cp0.y);
+        ImVec2 b(x1, cp1.y);
+        bool on = carrier == selectedFx;
+        dl->AddRectFilled(a, b, on ? IM_COL32(255, 210, 90, 180) : IM_COL32(255, 168, 32, 120));
+        dl->AddLine(ImVec2(a.x, a.y), ImVec2(a.x, b.y), IM_COL32(255, 220, 140, 255), 2.0f);
+        dl->AddLine(ImVec2(b.x, a.y), ImVec2(b.x, b.y), IM_COL32(255, 220, 140, 255), 2.0f);
+        if (on) dl->AddRect(a, b, IM_COL32(255, 255, 255, 255), 0.0f, 0, 2.0f);
+    }
 }
 
 int OverlapPartner(int i) {
@@ -10606,29 +10659,36 @@ bool TransitionForClip(int clip, float t, int& a, int& b, float& progress, std::
     progress = 0;
     id.clear();
     if (clip < 0 || clip >= (int)clips.size()) return false;
-    int other = FxPartner(clip);
-    if (other < 0) return false;
-    auto known = [&](int i) {
-        return !clips[i].fxOut.empty() && FxKnown(clips[i].fxOut.c_str());
-    };
-    int owner = (clips[clip].track <= clips[other].track) ? clip : other;
-    int carrier = -1;
-    if (known(owner)) carrier = owner;
-    else if (known(clip)) carrier = clip;
-    else if (known(other)) carrier = other;
+    int best = -1;
+    float bestScore = 1.0e9f;
+    float bestT0 = 0, bestT1 = 0;
+    for (int other = 0; other < (int)clips.size(); other++) {
+        if (other == clip || clips[other].track >= 3 || clips[other].track == clips[clip].track) continue;
+        float t0 = 0, t1 = 0;
+        float ov = ClipOverlap(clip, other, t0, t1);
+        if (ov < 0.05f || t < t0 || t >= t1) continue;
+        int carrier = PairCarrier(clip, other);
+        if (carrier < 0) continue;
+        float score = std::fabs(clips[carrier].fxDur - ov);
+        if (score < bestScore) {
+            bestScore = score;
+            best = other;
+            bestT0 = t0;
+            bestT1 = t1;
+        }
+    }
+    if (best < 0) return false;
+    int carrier = PairCarrier(clip, best);
     if (carrier < 0) return false;
-    float t0 = std::max(clips[clip].startTime, clips[other].startTime);
-    float t1 = std::min(clips[clip].startTime + clips[clip].duration, clips[other].startTime + clips[other].duration);
-    if (!(t1 > t0 + 0.02f) || t < t0 || t >= t1) return false;
     int outgoing = clip;
-    int incoming = other;
-    if (clips[other].startTime < clips[clip].startTime - 0.001f) {
-        outgoing = other;
+    int incoming = best;
+    if (clips[best].startTime < clips[clip].startTime - 0.001f) {
+        outgoing = best;
         incoming = clip;
     }
     a = outgoing;
     b = incoming;
-    progress = (t - t0) / (t1 - t0);
+    progress = (t - bestT0) / (bestT1 - bestT0);
     if (progress < 0) progress = 0;
     if (progress > 1) progress = 1;
     id = clips[carrier].fxOut;
@@ -10655,24 +10715,37 @@ int CountSelectedJoins() {
 int ApplyFxToSelection(const char* id, float dur) {
     (void)dur;
     int n = 0;
-    std::vector<int> used;
-    for (int a = 0; a < (int)selection.size(); a++) {
-        int i = selection[a];
+    std::vector<int> sel;
+    for (int i : selection) {
         if (i < 0 || i >= (int)clips.size() || clips[i].track >= 3) continue;
-        for (int b = a + 1; b < (int)selection.size(); b++) {
-            int j = selection[b];
-            if (j < 0 || j >= (int)clips.size() || clips[j].track >= 3 || clips[j].track == clips[i].track) continue;
-            float t0 = std::max(clips[i].startTime, clips[j].startTime);
-            float t1 = std::min(clips[i].startTime + clips[i].duration, clips[j].startTime + clips[j].duration);
-            if (!(t1 > t0 + 0.02f)) continue;
-            int owner = (clips[i].track <= clips[j].track) ? i : j;
-            int other = (owner == i) ? j : i;
-            if (std::find(used.begin(), used.end(), owner) != used.end()) continue;
-            used.push_back(owner);
-            if (id && id[0] && FxKnown(id)) {
-                clips[owner].fxOut = id;
-                clips[owner].fxDur = std::max(0.05f, t1 - t0);
-                clips[other].fxOut.clear();
+        sel.push_back(i);
+    }
+    bool apply = id && id[0] && FxKnown(id);
+    if (apply) {
+        for (int i : sel) {
+            clips[i].fxOut.clear();
+            clips[i].fxDur = 0;
+        }
+    }
+    std::vector<int> used;
+    for (int a = 0; a < (int)sel.size(); a++) {
+        for (int b = a + 1; b < (int)sel.size(); b++) {
+            int i = sel[a];
+            int j = sel[b];
+            if (clips[j].track == clips[i].track) continue;
+            float t0 = 0, t1 = 0;
+            float ov = ClipOverlap(i, j, t0, t1);
+            if (ov < 0.05f) continue;
+            int prefer = (clips[i].track <= clips[j].track) ? i : j;
+            int other = (prefer == i) ? j : i;
+            int carrier = -1;
+            if (std::find(used.begin(), used.end(), prefer) == used.end()) carrier = prefer;
+            else if (std::find(used.begin(), used.end(), other) == used.end()) carrier = other;
+            if (carrier < 0) continue;
+            used.push_back(carrier);
+            if (apply) {
+                clips[carrier].fxOut = id;
+                clips[carrier].fxDur = std::max(0.05f, ov);
             } else {
                 clips[i].fxOut.clear();
                 clips[j].fxOut.clear();
@@ -13752,9 +13825,8 @@ int main(int argc, char* argv[]) {
                     bool clipsOn = selectedClip >= 0 || !selection.empty();
                     bool subsOn = selectedSub >= 0 || !subSelection.empty();
                     if (selectedFx >= 0 && selectedFx < (int)clips.size() && FxKnownClip(selectedFx)) {
-                        int other = FxPartner(selectedFx);
                         clips[selectedFx].fxOut.clear();
-                        if (other >= 0 && other < (int)clips.size()) clips[other].fxOut.clear();
+                        clips[selectedFx].fxDur = 0;
                         selectedFx = -1;
                         previewStatus = "Transition removed";
                     } else if (selectedBus >= 0 && selectedBus < (int)bus.size()) {
