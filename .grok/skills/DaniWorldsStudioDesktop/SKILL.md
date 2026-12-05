@@ -528,7 +528,13 @@ Subtitles: `selectedSub` plus `subSelection`.
 - Delete removes the selected kind. Bus still wins over clips. Media still
   wins over clips. `WantTextInput` blocks delete.
 - Right-click menu **Mute**, **Fade In**, **Fade Out**, and **Speed** write
-  the clicked clip's new value onto every clip in `selection`. Transform,
+  the clicked clip's new value onto every clip in `selection`. Speed choices
+  are 0.25x, 0.5x, 0.75x, 1x, 1.1x, 1.25x, 1.5x, 1.75x, and 2x. A slower
+  speed keeps the same source span and makes the bar longer. **Reverse** is
+  a separate check on that same menu, so it can be on at any of those
+  speeds. It plays that span backward, picture and audio, in preview and
+  export. The bar shows `REV`. Old projects have no reverse flag and stay
+  forward. Transform,
   Color, and Audio Effects still open one clip.
 - Right-click a GS clip: if it is already in the multi-selection, keep that
   selection; otherwise `SelectOnly`. Open the GS panel and the clip menu.

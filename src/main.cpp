@@ -165,7 +165,23 @@ struct Clip {
     std::vector<OverlayFx> picFx;
     std::vector<ClipMask> masks;
     ClipFx fx;
+    bool reverse = false;
 };
+
+static float ClipRate(const Clip& c) {
+    return c.speed < 0.05f ? 1.0f : c.speed;
+}
+
+static float ClipMediaAt(const Clip& c, float local) {
+    float speed = ClipRate(c);
+    if (local < 0.0f) local = 0.0f;
+    float dur = c.duration > 0.0f ? c.duration : 0.0f;
+    if (local > dur) local = dur;
+    float src = c.reverse ? (c.sourceOffset + dur * speed - local * speed)
+                          : (c.sourceOffset + local * speed);
+    if (src < 0.0f) src = 0.0f;
+    return src;
+}
 
 struct ThumbBlit {
     ImVec2 a;
@@ -1031,8 +1047,15 @@ struct PreviewRam {
                 std::lock_guard<std::mutex> lk(mu);
                 auto it = slots.find(task.media);
                 if (it != slots.end()) {
-                    for (const Frame& f : it->second.frames)
-                        if (f.pts >= task.from - 0.02f && f.pts < task.to && f.pts > resume) resume = f.pts;
+                    float lowest = 1.0e9f;
+                    bool any = false;
+                    for (const Frame& f : it->second.frames) {
+                        if (f.pts < task.from - 0.02f || f.pts >= task.to) continue;
+                        any = true;
+                        if (f.pts < lowest) lowest = f.pts;
+                        if (f.pts > resume) resume = f.pts;
+                    }
+                    if (any && lowest > task.from + 0.20f) resume = task.from;
                 }
             }
             if (!task.image && resume > 0.02f) {
@@ -1369,20 +1392,33 @@ struct PreviewRam {
                 r.b = image ? 0.05f : srcB;
             } else if (upcoming) {
                 float visB = std::min(clipEnd, c.startTime + 5.0f);
-                r.a = std::max(0.0f, c.sourceOffset);
-                r.b = c.sourceOffset + (visB - c.startTime) * speed;
-                if (r.b > r.a + 5.0f) r.b = r.a + 5.0f;
+                float a = ClipMediaAt(c, 0.0f);
+                float b = ClipMediaAt(c, visB - c.startTime);
+                r.a = std::min(a, b);
+                r.b = std::max(a, b);
+                if (r.b > r.a + 5.0f) {
+                    if (c.reverse) r.a = r.b - 5.0f;
+                    else r.b = r.a + 5.0f;
+                }
                 if (media[c.mediaId].duration > 0.2f && r.b > media[c.mediaId].duration + 0.05f)
                     r.b = media[c.mediaId].duration + 0.05f;
+                if (r.a > r.b - 0.04f) r.a = std::max(0.0f, r.b - 0.04f);
                 if (r.b < r.a + 0.04f) r.b = r.a + 0.04f;
             } else {
-                float visA = std::max(c.startTime, time - 1.0f);
-                float visB = std::min(clipEnd, time + 7.0f);
-                r.a = std::max(0.0f, c.sourceOffset + (visA - c.startTime) * speed);
-                r.b = c.sourceOffset + (visB - c.startTime) * speed;
-                if (r.b > r.a + 8.0f) r.b = r.a + 8.0f;
+                float visA = std::max(c.startTime, time - (c.reverse ? 0.3f : 1.0f));
+                float aheadSec = c.reverse ? std::min(3.0f, 0.9f / speed) : 7.0f;
+                float visB = std::min(clipEnd, time + aheadSec);
+                float a = ClipMediaAt(c, visA - c.startTime);
+                float b = ClipMediaAt(c, visB - c.startTime);
+                r.a = std::min(a, b);
+                r.b = std::max(a, b);
+                if (r.b > r.a + 8.0f) {
+                    if (c.reverse) r.a = r.b - 8.0f;
+                    else r.b = r.a + 8.0f;
+                }
                 if (media[c.mediaId].duration > 0.2f && r.b > media[c.mediaId].duration + 0.05f)
                     r.b = media[c.mediaId].duration + 0.05f;
+                if (r.a > r.b - 0.04f) r.a = std::max(0.0f, r.b - 0.04f);
                 if (r.b < r.a + 0.04f) r.b = r.a + 0.04f;
             }
             if (upcoming) {
@@ -1759,17 +1795,22 @@ int EnsureAudio(int mediaId) {
     return (int)audioSrcs.size() - 1;
 }
 
-void PullSamples(AudioSrc& a, double mediaTime, int count, int16_t* dst) {
+void PullSamples(AudioSrc& a, double mediaTime, int count, int16_t* dst, bool backward = false) {
     if (count <= 0) return;
     if (a.failed || a.noAudio || !a.swr || !a.codec) {
         memset(dst, 0, (size_t)count * 2 * sizeof(int16_t));
         return;
     }
     if (mediaTime < 0) mediaTime = 0;
-    bool rewind = a.nextTime < 0 || mediaTime + 0.25 < a.nextTime;
-    bool drift = !a.atEnd && a.nextTime >= 0 && std::fabs(a.nextTime - mediaTime) > 0.25;
+    double from = mediaTime;
+    if (backward) {
+        from = mediaTime - (double)count / 48000.0;
+        if (from < 0) from = 0;
+    }
+    bool rewind = a.nextTime < 0 || from + (backward ? 0.02 : 0.25) < a.nextTime;
+    bool drift = !a.atEnd && a.nextTime >= 0 && std::fabs(a.nextTime - from) > (backward ? 0.04 : 0.25);
     if (rewind || drift) {
-        int64_t ts = (int64_t)(mediaTime / av_q2d(a.fmt->streams[a.stream]->time_base));
+        int64_t ts = (int64_t)(from / av_q2d(a.fmt->streams[a.stream]->time_base));
         av_seek_frame(a.fmt, a.stream, ts, AVSEEK_FLAG_BACKWARD);
         avcodec_flush_buffers(a.codec);
         if (a.swr) swr_close(a.swr);
@@ -1787,15 +1828,15 @@ void PullSamples(AudioSrc& a, double mediaTime, int count, int16_t* dst) {
             uint8_t* outPlanes[1] = { (uint8_t*)tmp.data() };
             int got = swr_convert(a.swr, outPlanes, outCount, (const uint8_t**)a.frame->data, a.frame->nb_samples);
             if (got <= 0) continue;
-            double pts = mediaTime;
+            double pts = from;
             if (a.frame->best_effort_timestamp != AV_NOPTS_VALUE)
                 pts = a.frame->best_effort_timestamp * av_q2d(a.fmt->streams[a.stream]->time_base);
             int start = 0;
             if (a.nextTime < 0) {
-                int drop = (int)((mediaTime - pts) * 48000.0);
+                int drop = (int)((from - pts) * 48000.0);
                 if (drop >= got) continue;
                 if (drop > 0) start = drop;
-                a.nextTime = mediaTime;
+                a.nextTime = from;
             }
             a.fifo.insert(a.fifo.end(), tmp.begin() + (size_t)start * 2, tmp.begin() + (size_t)got * 2);
         }
@@ -1831,8 +1872,15 @@ void PullSamples(AudioSrc& a, double mediaTime, int count, int16_t* dst) {
     if (n > 0) {
         memcpy(dst, a.fifo.data(), (size_t)n * 2 * sizeof(int16_t));
         a.fifo.erase(a.fifo.begin(), a.fifo.begin() + n * 2);
-        if (a.nextTime < 0) a.nextTime = mediaTime;
+        if (a.nextTime < 0) a.nextTime = from;
         a.nextTime += n / 48000.0;
+        if (backward && n > 1) {
+            for (int i = 0; i < n / 2; i++) {
+                int j = n - 1 - i;
+                std::swap(dst[i * 2], dst[j * 2]);
+                std::swap(dst[i * 2 + 1], dst[j * 2 + 1]);
+            }
+        }
     }
     if (a.atEnd) {
         double step = count / 48000.0;
@@ -2110,11 +2158,11 @@ void MixTimeline(double timelineTime, int sampleCount, int16_t* dst) {
         if (live) {
             int idx = EnsureAudio(c.mediaId);
             if (audioSrcs[idx].noAudio || audioSrcs[idx].failed) continue;
-            float speed = c.speed < 0.05f ? 1.0f : c.speed;
-            double mediaT = c.sourceOffset + (timelineTime - c.startTime) * speed;
+            float speed = ClipRate(c);
+            double mediaT = ClipMediaAt(c, (float)(timelineTime - c.startTime));
             int srcN = std::max(1, (int)std::lround(sampleCount * speed));
             std::vector<int16_t> src((size_t)srcN * 2, 0);
-            PullSamples(audioSrcs[idx], mediaT, srcN, src.data());
+            PullSamples(audioSrcs[idx], mediaT, srcN, src.data(), c.reverse);
             for (int i = 0; i < sampleCount; i++) {
                 float pos = (sampleCount <= 1) ? 0.0f : (float)i * (float)(srcN - 1) / (float)(sampleCount - 1);
                 int i0 = (int)pos;
@@ -2175,11 +2223,11 @@ static void MixOneClip(int ci, double timelineTime, int sampleCount, int16_t* ds
     if (timelineTime < c.startTime || timelineTime >= c.startTime + c.duration) return;
     int idx = EnsureAudio(c.mediaId);
     if (audioSrcs[idx].noAudio || audioSrcs[idx].failed) return;
-    float speed = c.speed < 0.05f ? 1.0f : c.speed;
-    double mediaT = c.sourceOffset + (timelineTime - c.startTime) * speed;
+    float speed = ClipRate(c);
+    double mediaT = ClipMediaAt(c, (float)(timelineTime - c.startTime));
     int srcN = std::max(1, (int)std::lround(sampleCount * speed));
     std::vector<int16_t> src((size_t)srcN * 2, 0);
-    PullSamples(audioSrcs[idx], mediaT, srcN, src.data());
+    PullSamples(audioSrcs[idx], mediaT, srcN, src.data(), c.reverse);
     float local = (float)(timelineTime - c.startTime);
     float blockDur = sampleCount / 48000.0f;
     float g0 = GainAt(c, std::min(local, c.duration));
@@ -7281,7 +7329,7 @@ void ExportSession::Step() {
             const Clip& c = clips[ci];
             float speed = std::max(0.05f, c.speed);
             double local = ClipLocalTime(ci, (float)when);
-            double mediaT = c.sourceOffset + local * (double)speed;
+            double mediaT = ClipMediaAt(c, (float)local);
             float cover = OpacityAt(c, (float)local);
             std::vector<uint8_t> mid;
             int mw = 0, mh = 0;
@@ -7458,7 +7506,7 @@ void ExportSession::Step() {
     if (gs >= 0) {
         const Clip& c = clips[gs];
         float speed = std::max(0.05f, c.speed);
-        double mediaT = c.sourceOffset + ClipLocalTime(gs, (float)t) * (double)speed;
+        double mediaT = ClipMediaAt(c, ClipLocalTime(gs, (float)t));
         std::vector<uint8_t> base = canvas;
         std::vector<uint8_t> mid;
         int mw = 0, mh = 0;
@@ -8083,7 +8131,7 @@ void SyncPreview(int topClip, float dt) {
     bool image = mid >= 0 && mid < (int)media.size() && media[mid].type == "image";
     if (playing) currentTime += dt;
     float speed = std::max(0.05f, clips[topClip].speed);
-    float mediaT = image ? 0.0f : clips[topClip].sourceOffset + ClipLocalTime(topClip, currentTime) * speed;
+    float mediaT = image ? 0.0f : ClipMediaAt(clips[topClip], ClipLocalTime(topClip, currentTime));
     if (gRam.Present(player, mid, mediaT)) {
         shownLocal = mediaT;
         char buf[128];
@@ -8146,7 +8194,8 @@ void SyncPreview(int topClip, float dt) {
         PumpAudio();
         return;
     }
-    bool ahead = player->lastPts >= 0.0 && mediaT + 0.12f < (float)player->lastPts;
+    float gap = (topClip >= 0 && topClip < (int)clips.size() && clips[topClip].reverse) ? 0.045f : 0.12f;
+    bool ahead = player->lastPts >= 0.0 && mediaT + gap < (float)player->lastPts;
     if (player->lastPts < 0.0 || ahead || (!playing && player->hasFrame && std::fabs(mediaT - (float)player->lastPts) > 0.05f)) {
         player->Seek(std::max(0.0f, mediaT));
         player->GrabFrame();
@@ -8174,7 +8223,7 @@ static void SyncHeld(VideoPlayer*& slot, int& slotClip, int& slotMedia, float& s
     if (mid < 0 || mid >= (int)media.size()) return;
     if (!slot) slot = new VideoPlayer();
     bool image = media[mid].type == "image";
-    float mediaT = image ? 0.0f : clips[clipIdx].sourceOffset + ClipLocalTime(clipIdx, timelineT) * std::max(0.05f, clips[clipIdx].speed);
+    float mediaT = image ? 0.0f : ClipMediaAt(clips[clipIdx], ClipLocalTime(clipIdx, timelineT));
     if (gRam.Present(slot, mid, mediaT)) {
         slotClip = clipIdx;
         slotMedia = mid;
@@ -8215,7 +8264,8 @@ static void SyncHeld(VideoPlayer*& slot, int& slotClip, int& slotMedia, float& s
         }
         return;
     }
-    bool ahead = slot->lastPts >= 0.0 && mediaT + 0.08f < (float)slot->lastPts;
+    float gap = (clipIdx >= 0 && clipIdx < (int)clips.size() && clips[clipIdx].reverse) ? 0.045f : 0.08f;
+    bool ahead = slot->lastPts >= 0.0 && mediaT + gap < (float)slot->lastPts;
     bool behind = slot->lastPts < 0.0 || (float)slot->lastPts + 0.08f < mediaT;
     if (isPlaying) {
         if (slot->lastPts < 0.0 || ahead || (float)slot->lastPts + 1.0f < mediaT) {
@@ -11911,7 +11961,10 @@ void SplitSelected() {
     Clip right = c;
     right.startTime = cut;
     right.duration = rightDur;
-    right.sourceOffset = c.sourceOffset + leftDur * std::max(0.05f, c.speed);
+    right.sourceOffset = c.reverse
+        ? c.sourceOffset
+        : c.sourceOffset + leftDur * std::max(0.05f, c.speed);
+    if (c.reverse) c.sourceOffset = c.sourceOffset + rightDur * std::max(0.05f, c.speed);
     right.fadeIn = false;
     right.fadeOut = c.fadeOut;
     c.fadeOut = false;
@@ -12179,8 +12232,7 @@ void EnsurePlayerForClip(int clipIdx) {
         return p && p->hasFrame && (p->fmtCtx || p->still);
     };
     bool image = media[mid].type == "image";
-    float speed = std::max(0.05f, clips[clipIdx].speed);
-    float mediaT = image ? 0.0f : clips[clipIdx].sourceOffset + ClipLocalTime(clipIdx, currentTime) * speed;
+    float mediaT = image ? 0.0f : ClipMediaAt(clips[clipIdx], ClipLocalTime(clipIdx, currentTime));
     if (mediaT < 0) mediaT = 0;
     if (clipIdx == playingClip && mid == playingMediaId && playerFileId == mid && ready(player)) return;
     auto takeSlot = [&](VideoPlayer*& slot, int& slotClip, int& slotMedia, float& slotShown) -> bool {
@@ -12373,11 +12425,10 @@ void PrefetchUpcoming(int top) {
     if (playingClip == best || playingClipUnder == best || playingClipB == best) return;
     float end = clips[best].startTime + clips[best].duration;
     bool image = media[mid].type == "image";
-    float speed = std::max(0.05f, clips[best].speed);
     float cutWhen = changeAt;
     if (cutWhen < clips[best].startTime) cutWhen = clips[best].startTime;
     if (cutWhen > end) cutWhen = clips[best].startTime;
-    float cutMedia = image ? 0.0f : clips[best].sourceOffset + ClipLocalTime(best, cutWhen) * speed;
+    float cutMedia = image ? 0.0f : ClipMediaAt(clips[best], ClipLocalTime(best, cutWhen));
     if (cutMedia < 0) cutMedia = 0;
     if (image ? gRam.Has(mid, 0.0f) : gRam.Has(mid, cutMedia)) return;
     if (!image && !IsSolidPath(media[mid].path) && changeAt > currentTime + 0.03f && changeAt < currentTime + 2.0f) {
@@ -12387,11 +12438,11 @@ void PrefetchUpcoming(int top) {
     }
     if (mid == playingMediaId && playerFileId == mid && player && player->fmtCtx && nowTop >= 0
         && nowTop < (int)clips.size() && clips[nowTop].mediaId >= 0 && clips[nowTop].mediaId < (int)media.size()) {
-        float curSpeed = std::max(0.05f, clips[nowTop].speed);
         bool curImage = media[clips[nowTop].mediaId].type == "image";
-        float curMedia = curImage ? 0.0f : clips[nowTop].sourceOffset + ClipLocalTime(nowTop, currentTime) * curSpeed;
+        float curMedia = curImage ? 0.0f : ClipMediaAt(clips[nowTop], ClipLocalTime(nowTop, currentTime));
         float lead = std::max(0.0f, changeAt - currentTime);
-        if (std::fabs((curMedia + lead * curSpeed) - cutMedia) < 0.20f) return;
+        float curAtCut = curImage ? curMedia : ClipMediaAt(clips[nowTop], ClipLocalTime(nowTop, currentTime + lead));
+        if (std::fabs(curAtCut - cutMedia) < 0.20f) return;
     }
     if (!playerNext) playerNext = new VideoPlayer();
     if (nextMediaId != mid || !(playerNext->fmtCtx || playerNext->still)) return;
@@ -12472,7 +12523,7 @@ void SyncGreen() {
     if (mid < 0 || mid >= (int)media.size()) { gsDrawClip = -1; return; }
     if (!playerGS) playerGS = new VideoPlayer();
     bool image = media[mid].type == "image";
-    float mediaT = image ? 0.0f : clips[gsDrawClip].sourceOffset + ClipLocalTime(gsDrawClip, currentTime) * std::max(0.05f, clips[gsDrawClip].speed);
+    float mediaT = image ? 0.0f : ClipMediaAt(clips[gsDrawClip], ClipLocalTime(gsDrawClip, currentTime));
     if (gRam.Present(playerGS, mid, mediaT)) {
         playingGsMedia = mid;
         playingGsClip = gsDrawClip;
@@ -12520,7 +12571,7 @@ static void SyncExtraGreens() {
         if (!gsMore[s]) gsMore[s] = new VideoPlayer();
         VideoPlayer* pl = gsMore[s];
         bool image = media[mid].type == "image";
-        float mediaT = image ? 0.0f : clips[hit].sourceOffset + ClipLocalTime(hit, currentTime) * std::max(0.05f, clips[hit].speed);
+        float mediaT = image ? 0.0f : ClipMediaAt(clips[hit], ClipLocalTime(hit, currentTime));
         if (gRam.Present(pl, mid, mediaT)) {
             gsMoreMedia[s] = mid;
             gsMoreClip[s] = hit;
@@ -12564,6 +12615,55 @@ void ApplyTrim(int idx, float mouseX) {
     float srcDur = image ? 100000.0f : ((c.mediaId >= 0 && c.mediaId < (int)media.size()) ? media[c.mediaId].duration : (c.duration * c.speed));
     float speed = c.speed < 0.05f ? 1.0f : c.speed;
     float dt = (mouseX - trimAnchorX) / pixelsPerSecond;
+    if (!image && c.reverse) {
+        if (trimSide == 1) {
+            float high = trimOrigOffset + trimOrigDur * speed;
+            if (high > srcDur) high = srcDur;
+            float nd = trimOrigDur + dt;
+            float maxD = high / speed;
+            if (maxD < 0.1f) maxD = 0.1f;
+            if (nd < 0.1f) nd = 0.1f;
+            if (nd > maxD) nd = maxD;
+            float end = SnapTime(idx, trimOrigStart + nd);
+            nd = end - trimOrigStart;
+            if (nd < 0.1f) nd = 0.1f;
+            if (nd > maxD) nd = maxD;
+            c.duration = nd;
+            c.sourceOffset = high - nd * speed;
+            if (c.sourceOffset < 0.0f) c.sourceOffset = 0.0f;
+            c.startTime = trimOrigStart;
+        } else {
+            float nstart = trimOrigStart + dt;
+            float ndur = trimOrigDur - dt;
+            float maxD = (srcDur - trimOrigOffset) / speed;
+            if (maxD < 0.1f) maxD = 0.1f;
+            if (nstart < 0.0f) {
+                ndur -= -nstart;
+                nstart = 0.0f;
+            }
+            if (ndur < 0.1f) ndur = 0.1f;
+            if (ndur > maxD) ndur = maxD;
+            float snapped = SnapTime(idx, nstart);
+            float applied = snapped - trimOrigStart;
+            nstart = snapped;
+            ndur = trimOrigDur - applied;
+            if (nstart < 0.0f) nstart = 0.0f;
+            if (ndur < 0.1f) ndur = 0.1f;
+            if (ndur > maxD) ndur = maxD;
+            c.startTime = nstart;
+            c.sourceOffset = trimOrigOffset;
+            c.duration = ndur;
+        }
+        auto clampFade = [&](float& v) {
+            if (v < 0) v = 0;
+            if (v > c.duration) v = c.duration;
+        };
+        clampFade(c.opIn);
+        clampFade(c.opOut);
+        clampFade(c.volIn);
+        clampFade(c.volOut);
+        return;
+    }
     if (trimSide == 1) {
         float nd = trimOrigDur + dt;
         float maxD = image ? 100000.0f : (srcDur - trimOrigOffset) / speed;
@@ -13552,9 +13652,9 @@ bool SaveProject(const std::string& path) {
         fprintf(f, "M %s %.6f %.6f\n%s\n", m.type.c_str(), m.duration, m.aspect, p.c_str());
     }
     for (const auto& c : clips) {
-        fprintf(f, "C %d %.6f %.6f %.6f %.6f %d %d %d %d\n",
+        fprintf(f, "C %d %.6f %.6f %.6f %.6f %d %d %d %d %d\n",
                 c.mediaId, c.startTime, c.duration, c.sourceOffset, c.speed,
-                c.fadeIn ? 1 : 0, c.fadeOut ? 1 : 0, c.track, (int)c.volume.size());
+                c.fadeIn ? 1 : 0, c.fadeOut ? 1 : 0, c.track, (int)c.volume.size(), c.reverse ? 1 : 0);
         for (const auto& v : c.volume)
             fprintf(f, "V %.6f %.6f\n", v.norm, v.gain);
         fprintf(f, "R %.4f %.4f %.4f %.4f\n", c.opIn, c.opOut, c.volIn, c.volOut);
@@ -13652,6 +13752,7 @@ static Clip ClipWithoutFx(const Clip& s) {
     d.duration = s.duration;
     d.sourceOffset = s.sourceOffset;
     d.speed = s.speed;
+    d.reverse = s.reverse;
     d.fadeIn = s.fadeIn;
     d.fadeOut = s.fadeOut;
     d.opIn = s.opIn;
@@ -13738,7 +13839,7 @@ static std::string EditSignature(const EditSnap& e) {
     o << e.clips.size() << '\n';
     for (const auto& c : e.clips) {
         o << c.mediaId << '\t' << c.startTime << '\t' << c.duration << '\t' << c.sourceOffset << '\t'
-          << c.speed << '\t' << c.fadeIn << c.fadeOut << '\t' << c.opIn << '\t' << c.opOut << '\t'
+          << c.speed << '\t' << (c.reverse ? 1 : 0) << '\t' << c.fadeIn << c.fadeOut << '\t' << c.opIn << '\t' << c.opOut << '\t'
           << c.volIn << '\t' << c.volOut << '\t' << c.track << '\t' << c.muted << '\t'
           << c.fxOut << '\t' << c.fxDur << '\t'
           << c.keySim << '\t' << c.keySoft << '\t' << c.keySpill << '\t'
@@ -14043,12 +14144,14 @@ bool LoadProject(const std::string& path) {
             }
         } else if (line[0] == 'C' && line[1] == ' ') {
             Clip c;
-            int fi = 0, fo = 0, nvol = 0;
-            if (sscanf(line, "C %d %f %f %f %f %d %d %d %d",
+            int fi = 0, fo = 0, nvol = 0, rev = 0;
+            int got = sscanf(line, "C %d %f %f %f %f %d %d %d %d %d",
                        &c.mediaId, &c.startTime, &c.duration, &c.sourceOffset, &c.speed,
-                       &fi, &fo, &c.track, &nvol) == 9) {
+                       &fi, &fo, &c.track, &nvol, &rev);
+            if (got == 9 || got == 10) {
                 c.fadeIn = fi != 0;
                 c.fadeOut = fo != 0;
+                c.reverse = got == 10 && rev != 0;
                 if (c.speed < 0.05f) c.speed = 1.0f;
                 if (nvol < 0) nvol = 0;
                 if (nvol > 64) nvol = 64;
@@ -14787,6 +14890,7 @@ static void DrawClipBody(ImDrawList* dl, ImVec2 cp0, ImVec2 cp1, const Clip& c) 
                 float speed = c.speed < 0.05f ? 1.0f : c.speed;
                 float src0 = c.sourceOffset;
                 float src1 = src0 + c.duration * speed;
+                if (c.reverse) std::swap(src0, src1);
                 int n = (int)peaks.size();
                 float midY = (cp0.y + cp1.y) * 0.5f;
                 float maxH = h * 0.42f;
@@ -14799,8 +14903,9 @@ static void DrawClipBody(ImDrawList* dl, ImVec2 cp0, ImVec2 cp1, const Clip& c) 
                     float u1 = src0 + (src1 - src0) * ((float)(i + 1) / (float)bars);
                     int i0 = (int)(u0 / dur * (float)n);
                     int i1 = (int)(u1 / dur * (float)n);
+                    if (i0 > i1) std::swap(i0, i1);
                     if (i0 < 0) i0 = 0;
-                    if (i1 < i0) i1 = i0;
+                    if (i1 < 0) i1 = 0;
                     if (i0 >= n) i0 = n - 1;
                     if (i1 >= n) i1 = n - 1;
                     unsigned char pk = 0;
@@ -16456,11 +16561,12 @@ int main(int argc, char* argv[]) {
                 char extra[48];
                 snprintf(extra, sizeof(extra), " %.1fs", clips[i].duration);
                 label += extra;
-                if (clips[i].speed > 1.01f) {
+                if (std::fabs(clips[i].speed - 1.0f) > 0.02f) {
                     char sp[16];
                     snprintf(sp, sizeof(sp), " x%.2g", clips[i].speed);
                     label += sp;
                 }
+                if (clips[i].reverse) label += " REV";
                 if (clips[i].fadeIn) label += " FI";
                 if (clips[i].fadeOut) label += " FO";
                 if (clips[i].anim >= 0) {
@@ -17302,14 +17408,25 @@ int main(int argc, char* argv[]) {
                     }
                 }
                 if (ImGui::BeginMenu("Speed")) {
-                    const float speeds[] = {1.0f, 1.1f, 1.25f, 1.5f, 1.75f, 2.0f};
-                    const char* labels[] = {"1.0x", "1.1x", "1.25x", "1.5x", "1.75x", "2x"};
-                    for (int s = 0; s < 6; s++) {
+                    const float speeds[] = {0.25f, 0.5f, 0.75f, 1.0f, 1.1f, 1.25f, 1.5f, 1.75f, 2.0f};
+                    const char* labels[] = {"0.25x", "0.5x", "0.75x", "1.0x", "1.1x", "1.25x", "1.5x", "1.75x", "2x"};
+                    for (int s = 0; s < 9; s++) {
                         bool on = std::fabs(c.speed - speeds[s]) < 0.02f;
                         if (ImGui::MenuItem(labels[s], nullptr, on)) {
                             for (int i : selection)
                                 if (i >= 0 && i < (int)clips.size()) SetClipSpeed(clips[i], speeds[s]);
                         }
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Reverse", nullptr, c.reverse)) {
+                        bool next = !c.reverse;
+                        for (int i : selection)
+                            if (i >= 0 && i < (int)clips.size()) clips[i].reverse = next;
+                        shownLocal = -1000.0f;
+#ifdef HAVE_FFMPEG
+                        if (player) player->lastPts = -1;
+                        ResetAudioSync();
+#endif
                     }
                     ImGui::EndMenu();
                 }
