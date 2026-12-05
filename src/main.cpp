@@ -3555,7 +3555,7 @@ static float SdBox(float px, float py, float bx, float by) {
 }
 
 static float MaskField(int kind, float px, float py) {
-    if (kind < 0 || kind > 7) kind = 0;
+    if (kind < 0 || kind >= MaskShapeCount()) kind = 0;
     if (kind == 0) return hypotf(px, py) - 1.0f;
     if (kind == 1) {
         float x = fabsf(px) * 0.95f;
@@ -3589,7 +3589,7 @@ static float MaskField(int kind, float px, float py) {
 static bool DecodePlateRgba(const unsigned char* bytes, int nbytes, std::vector<unsigned char>& px, int& w, int& h);
 #endif
 
-static std::vector<uint8_t> gMaskCov[8];
+static std::vector<uint8_t> gMaskCov[32];
 static int gMaskImgReady = 0;
 static GLuint gMaskAtlas = 0;
 
@@ -3598,7 +3598,9 @@ static bool EnsureMaskImages() {
     if (gMaskImgReady < 0) return false;
     gMaskImgReady = -1;
 #ifdef _WIN32
-    for (int i = 0; i < 8; i++) {
+    int count = MaskShapeCount();
+    if (count < 1 || count > 32) return false;
+    for (int i = 0; i < count; i++) {
         int n = 0;
         const unsigned char* bytes = MaskShapePng(i, &n);
         std::vector<unsigned char> px;
@@ -3621,7 +3623,7 @@ static bool EnsureMaskImages() {
 }
 
 static float ShapeCover(int kind, float su, float sv) {
-    if (kind < 0 || kind > 7) kind = 0;
+    if (kind < 0 || kind >= MaskShapeCount()) kind = 0;
     if (su < 0.0f || su > 1.0f || sv < 0.0f || sv > 1.0f) return 0.0f;
     if (!EnsureMaskImages() || gMaskCov[kind].size() < 256 * 256) return -1.0f;
     float x = su * 255.0f;
@@ -3647,14 +3649,16 @@ static float ShapeCover(int kind, float su, float sv) {
 static GLuint MaskAtlasTex() {
     if (gMaskAtlas) return gMaskAtlas;
     if (!EnsureMaskImages()) return 0;
-    std::vector<uint8_t> rgba((size_t)1024 * 512 * 4, 0);
-    for (int k = 0; k < 8; k++) {
-        int col = k % 4;
-        int row = k / 4;
+    std::vector<uint8_t> rgba((size_t)2048 * 1024 * 4, 0);
+    int count = MaskShapeCount();
+    if (count > 32) count = 32;
+    for (int k = 0; k < count; k++) {
+        int col = k % 8;
+        int row = k / 8;
         for (int y = 0; y < 256; y++) {
             for (int x = 0; x < 256; x++) {
                 uint8_t a = gMaskCov[k][y * 256 + x];
-                uint8_t* p = rgba.data() + (((size_t)(row * 256 + y) * 1024 + (col * 256 + x)) * 4);
+                uint8_t* p = rgba.data() + (((size_t)(row * 256 + y) * 2048 + (col * 256 + x)) * 4);
                 p[0] = p[1] = p[2] = 255;
                 p[3] = a;
             }
@@ -3667,7 +3671,7 @@ static GLuint MaskAtlasTex() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1024, 512, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2048, 1024, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
     return gMaskAtlas;
 }
 
@@ -8124,9 +8128,9 @@ static bool EnsureMask() {
         "uniform float k3, x3, y3, s3, a3, f3;\n"
         "float shapeCov(float kind, float su, float sv) {\n"
         "    if (su < 0.0 || su > 1.0 || sv < 0.0 || sv > 1.0) return 0.0;\n"
-        "    float col = mod(floor(kind + 0.5), 4.0);\n"
-        "    float row = floor(floor(kind + 0.5) / 4.0);\n"
-        "    return texture2D(shape, vec2((col + su) / 4.0, (row + sv) / 2.0)).a;\n"
+        "    float col = mod(floor(kind + 0.5), 8.0);\n"
+        "    float row = floor(floor(kind + 0.5) / 8.0);\n"
+        "    return texture2D(shape, vec2((col + su) / 8.0, (row + sv) / 4.0)).a;\n"
         "}\n"
         "float one(float k, float x, float y, float sz, float asp, float fe) {\n"
         "    float px = (vUV.x - (0.5 + x * 0.5)) / max(0.02, sz * max(0.15, asp));\n"
@@ -8297,9 +8301,9 @@ static bool EnsureShapeMark() {
         "uniform float kind, mx, my, sz, asp, fe, mode;\n"
         "float shapeCov(float su, float sv) {\n"
         "    if (su < 0.0 || su > 1.0 || sv < 0.0 || sv > 1.0) return 0.0;\n"
-        "    float col = mod(floor(kind + 0.5), 4.0);\n"
-        "    float row = floor(floor(kind + 0.5) / 4.0);\n"
-        "    return texture2D(shape, vec2((col + su) / 4.0, (row + sv) / 2.0)).a;\n"
+        "    float col = mod(floor(kind + 0.5), 8.0);\n"
+        "    float row = floor(floor(kind + 0.5) / 8.0);\n"
+        "    return texture2D(shape, vec2((col + su) / 8.0, (row + sv) / 4.0)).a;\n"
         "}\n"
         "void main() {\n"
         "    float px = (vUV.x - (0.5 + mx * 0.5)) / max(0.02, sz * max(0.15, asp));\n"
@@ -8444,22 +8448,19 @@ static void PictureCorners(ImVec2 a, ImVec2 b, float ox, float oy, float scale, 
 }
 
 static const char* MaskName(int kind) {
-    switch (kind) {
-    case 0: return "Heart";
-    case 1: return "Star";
-    case 2: return "Egg";
-    case 3: return "Cat";
-    case 4: return "Dog";
-    case 5: return "Elephant";
-    case 6: return "Gazelle";
-    case 7: return "Kangaroo";
-    default: return "Mask";
-    }
+    static const char* names[] = {
+        "Heart", "Circle", "Ring", "Star", "Spark", "Burst", "Mask", "Moon",
+        "Sun", "Cat", "Dog", "Fox", "Rabbit", "Owl", "Bird", "Flight",
+        "Fish", "Butterfly", "Snake", "Elephant", "Tiger", "Bull", "Deer", "Stag",
+        "Tree", "Flower", "Leaf", "Peak", "Range", "Wave"
+    };
+    if (kind < 0 || kind >= (int)(sizeof(names) / sizeof(names[0]))) return "Mask";
+    return names[kind];
 }
 
 static void MaskDefaults(ClipMask& m, int kind) {
     m = ClipMask();
-    if (kind < 0 || kind > 7) kind = 0;
+    if (kind < 0 || kind >= MaskShapeCount()) kind = 0;
     m.kind = kind;
     m.size = 0.46f;
     m.aspect = 1.0f;
@@ -13791,7 +13792,7 @@ bool LoadProject(const std::string& path) {
             ClipMask m;
             int n = sscanf(line, "W %d %f %f %f %f %f %f", &m.kind, &m.x, &m.y, &m.size, &m.aspect, &m.feather, &m.blur);
             if (n >= 5) {
-                if (m.kind < 0 || m.kind > 7) m.kind = 0;
+                if (m.kind < 0 || m.kind >= MaskShapeCount()) m.kind = 0;
                 if (m.size < 0.04f) m.size = 0.04f;
                 if (m.size > 1.6f) m.size = 1.6f;
                 if (m.aspect < 0.15f) m.aspect = 0.15f;
@@ -15133,7 +15134,7 @@ int main(int argc, char* argv[]) {
             float gap = 6.0f;
             float cellW = std::max(70.0f, (ImGui::GetContentRegionAvail().x - gap * 2.0f) / 3.0f);
             float thumbH = cellW * 9.0f / 16.0f;
-            for (int kind = 0; kind < 8; kind++) {
+            for (int kind = 0; kind < MaskShapeCount(); kind++) {
                 if (kind % 3 != 0) ImGui::SameLine(0, gap);
                 ImGui::PushID(7000 + kind);
                 ImGui::BeginGroup();
@@ -15144,9 +15145,9 @@ int main(int argc, char* argv[]) {
                 dl->AddRectFilled(p0, p1, IM_COL32(16, 16, 20, 255), 2.0f);
                 GLuint atlas = MaskAtlasTex();
                 if (atlas) {
-                    float u0 = (kind % 4) * 0.25f;
-                    float v0 = (kind / 4) * 0.5f;
-                    dl->AddImage((ImTextureID)(intptr_t)atlas, p0, p1, ImVec2(u0, v0), ImVec2(u0 + 0.25f, v0 + 0.5f));
+                    float u0 = (kind % 8) / 8.0f;
+                    float v0 = (kind / 8) / 4.0f;
+                    dl->AddImage((ImTextureID)(intptr_t)atlas, p0, p1, ImVec2(u0, v0), ImVec2(u0 + 0.125f, v0 + 0.25f));
                 }
                 dl->AddRect(p0, p1, IM_COL32(90, 90, 100, 255), 2.0f);
                 ImGui::TextUnformatted(MaskName(kind));
@@ -17561,8 +17562,8 @@ int main(int argc, char* argv[]) {
                     if ((int)card.masks.size() < 4) {
                         ImGui::Separator();
                         ImGui::TextUnformatted("Add");
-                        for (int kind = 0; kind < 8; kind++) {
-                            if (kind % 4 != 0) ImGui::SameLine();
+                        for (int kind = 0; kind < MaskShapeCount(); kind++) {
+                            if (kind % 2 != 0) ImGui::SameLine();
                             if (ImGui::SmallButton(MaskName(kind))) {
                                 ClipMask mk;
                                 MaskDefaults(mk, kind);
