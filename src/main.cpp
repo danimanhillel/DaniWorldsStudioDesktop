@@ -16154,6 +16154,27 @@ int main(int argc, char* argv[]) {
                         colorOpen = true;
                         openedPanelThisFrame = true;
                     }
+                    if (ImGui::BeginMenu("Video Effects")) {
+                        if (!c.picFx.empty() && ImGui::MenuItem("Edit")) {
+                            clipFxClip = contextClip;
+                            clipFxOpen = true;
+                            openedPanelThisFrame = true;
+                        }
+                        if (!c.picFx.empty()) ImGui::Separator();
+                        bool full = (int)c.picFx.size() >= 8;
+                        for (int kind = 0; kind < OverlayKindCount(); kind++) {
+                            if (!ImGui::MenuItem(OverlayKindName(kind), nullptr, false, !full)) continue;
+                            OverlayFx fx;
+                            OverlayDefaults(fx, kind);
+                            fx.duration = std::max(0.05f, c.duration);
+                            c.picFx.push_back(fx);
+                            clipFxClip = contextClip;
+                            clipFxOpen = true;
+                            openedPanelThisFrame = true;
+                            full = (int)c.picFx.size() >= 8;
+                        }
+                        ImGui::EndMenu();
+                    }
                 }
                 if (ImGui::BeginMenu("Speed")) {
                     const float speeds[] = {1.0f, 1.1f, 1.25f, 1.5f, 1.75f, 2.0f};
@@ -16726,7 +16747,7 @@ int main(int argc, char* argv[]) {
         }
         clipFxHolds = false;
         if (clipFxOpen) {
-            if (clipFxClip < 0 || clipFxClip >= (int)clips.size() || clips[clipFxClip].picFx.empty()) clipFxOpen = false;
+            if (clipFxClip < 0 || clipFxClip >= (int)clips.size() || clips[clipFxClip].track >= 3) clipFxOpen = false;
             else {
                 PlacePanel(0.0f);
                 bool open = true;
@@ -16736,10 +16757,11 @@ int main(int argc, char* argv[]) {
                     fx.start = card.startTime;
                     fx.duration = std::max(0.05f, card.duration);
                 }
-                const char* head = card.picFx.size() == 1 ? OverlayKindName(card.picFx[0].kind) : "Effects";
+                const char* head = card.picFx.size() == 1 ? OverlayKindName(card.picFx[0].kind) : "Video Effects";
                 char titleBar[96];
                 snprintf(titleBar, sizeof(titleBar), "%s###ClipFx", head);
                 if (ImGui::Begin(titleBar, &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
+                    if (card.picFx.empty()) ImGui::TextDisabled("No effects on this clip");
                     for (int k = 0; k < (int)card.picFx.size();) {
                         ImGui::PushID(3000 + k);
                         DrawFxKnobs(card.picFx[k]);
@@ -16751,6 +16773,19 @@ int main(int argc, char* argv[]) {
                         if (k + 1 < (int)card.picFx.size()) ImGui::Separator();
                         ImGui::PopID();
                         k++;
+                    }
+                    if ((int)card.picFx.size() < 8) {
+                        ImGui::Separator();
+                        if (ImGui::BeginCombo("Add effect", "Choose")) {
+                            for (int kind = 0; kind < OverlayKindCount(); kind++) {
+                                if (!ImGui::Selectable(OverlayKindName(kind))) continue;
+                                OverlayFx fx;
+                                OverlayDefaults(fx, kind);
+                                fx.duration = std::max(0.05f, card.duration);
+                                card.picFx.push_back(fx);
+                            }
+                            ImGui::EndCombo();
+                        }
                     }
                     ImVec2 w0 = ImGui::GetWindowPos();
                     clipFxRect = ImVec4(w0.x, w0.y, w0.x + ImGui::GetWindowSize().x, w0.y + ImGui::GetWindowSize().y);
