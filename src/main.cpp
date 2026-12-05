@@ -1045,7 +1045,6 @@ struct PreviewRam {
                     MarkDone(task.media, task.from, task.to);
                     return;
                 }
-                if (!task.image && live.lastPts >= 0 && pts - live.lastPts < 0.028f) continue;
                 if (!MakeRoom(task.media, live.rgba.size())) { stalled = true; return; }
                 stalled = false;
                 std::vector<uint8_t> owned = live.rgba;
@@ -1182,8 +1181,6 @@ struct PreviewRam {
             h = s.h;
             pts = s.frames[best].pts;
         }
-        if (p->hasFrame && p->width == w && p->height == h && std::fabs((float)p->lastPts - pts) < 0.0008f)
-            return true;
         if (!p->ShowRGBA(copy.data(), w, h)) return false;
         p->lastPts = pts;
         return true;
@@ -1255,7 +1252,7 @@ struct PreviewRam {
             bool full = image || est <= fullBudget;
             if (full) {
                 if (clipEnd < time - nearBehind || c.startTime > time + nearAhead) continue;
-            } else if (clipEnd < time - 1.0f || c.startTime > time + 14.0f) {
+            } else if (clipEnd < time - 1.0f || c.startTime > time + 7.0f) {
                 continue;
             }
             R r;
@@ -1267,10 +1264,10 @@ struct PreviewRam {
                 r.b = image ? 0.05f : srcB;
             } else {
                 float visA = std::max(c.startTime, time - 1.0f);
-                float visB = std::min(clipEnd, time + 14.0f);
+                float visB = std::min(clipEnd, time + 7.0f);
                 r.a = std::max(0.0f, c.sourceOffset + (visA - c.startTime) * speed);
                 r.b = c.sourceOffset + (visB - c.startTime) * speed;
-                if (r.b > r.a + 15.0f) r.b = r.a + 15.0f;
+                if (r.b > r.a + 8.0f) r.b = r.a + 8.0f;
                 if (media[c.mediaId].duration > 0.2f && r.b > media[c.mediaId].duration + 0.05f)
                     r.b = media[c.mediaId].duration + 0.05f;
                 if (r.b < r.a + 0.04f) r.b = r.a + 0.04f;
@@ -1365,7 +1362,7 @@ struct PreviewRam {
         auto nearReady = [&](const R& r) {
             if (r.image) return Has(r.media, 0.0f);
             float head = std::min(r.b, r.a + 1.0f);
-            float ahead = std::min(r.b, head + 4.0f);
+            float ahead = std::min(r.b, head + 1.5f);
             return Has(r.media, head) && Has(r.media, ahead);
         };
         for (int i = 0; i < (int)merged.size(); i++) {
@@ -7330,15 +7327,6 @@ void SyncPreview(int topClip, float dt) {
         PumpAudio();
         return;
     }
-    if (playing) {
-        if (!player->hasFrame) {
-            player->Seek(std::max(0.0f, mediaT));
-            player->GrabFrame();
-            if (player->lastPts >= 0.0) shownLocal = (float)player->lastPts;
-        }
-        PumpAudio();
-        return;
-    }
     if (!playing && player->hasFrame && std::fabs(mediaT - shownLocal) <= 0.04f) {
         PumpAudio();
         return;
@@ -7376,7 +7364,7 @@ static void SyncHeld(VideoPlayer*& slot, int& slotClip, int& slotMedia, float& s
         slotClip = clipIdx;
         slotMedia = mid;
         slotShown = mediaT;
-        bool close = image || isPlaying || std::fabs((float)slot->lastPts - mediaT) <= 0.045f;
+        bool close = image || std::fabs((float)slot->lastPts - mediaT) <= 0.045f;
         if (close) return;
     }
     bool sideReady = slot->fmtCtx || (slot->still && slot->hasFrame);
@@ -7408,19 +7396,18 @@ static void SyncHeld(VideoPlayer*& slot, int& slotClip, int& slotMedia, float& s
     bool ahead = slot->lastPts >= 0.0 && mediaT + 0.08f < (float)slot->lastPts;
     bool behind = slot->lastPts < 0.0 || (float)slot->lastPts + 0.08f < mediaT;
     if (isPlaying) {
-        if (!slot->hasFrame) {
+        if (slot->lastPts < 0.0 || ahead || (float)slot->lastPts + 1.0f < mediaT) {
             slot->Seek(std::max(0.0f, mediaT));
             slot->GrabFrame();
         }
-        slotShown = slot->lastPts >= 0.0 ? (float)slot->lastPts : mediaT;
-        return;
     } else if (ahead || behind) {
         if (slot->lastPts < 0.0 || ahead || (float)slot->lastPts + 0.20f < mediaT)
             slot->Seek(std::max(0.0f, mediaT));
         slot->GrabFrame();
     }
     int guard = 0;
-    while (slot->lastPts >= 0.0 && (float)slot->lastPts + 0.0005f < mediaT && guard < 80) {
+    int cap = isPlaying ? 4 : 80;
+    while (slot->lastPts >= 0.0 && (float)slot->lastPts + 0.0005f < mediaT && guard < cap) {
         if (!slot->GrabFrame()) break;
         guard++;
     }

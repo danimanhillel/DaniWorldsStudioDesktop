@@ -296,22 +296,24 @@ the `K` line. Old projects omit it.
 - Estimated proxy size `<= 200MB` (`200ull << 20`), or an image: cache the
   **whole** clip, but only when the clip is near the playhead (2s behind,
   20s ahead).
-- Larger clips: a window around the playhead (1s behind, 14s ahead). The
-  decoded source span is capped at 15s. Evict a cached frame only when it is
+- Larger clips: a window around the playhead (1s behind, 7s ahead). The
+  decoded source span is capped at 8s. Every decoded frame is kept. Do not
+  drop frames that are closer than 28ms: that made playback flicker and look
+  like frames were missing. Evict a cached frame only when it is
   outside `a - 0.15` .. `b + 1.0`, so the playhead does not catch the edge.
   The cache decoder stays open and keeps reading the same file when the next
   window continues from where it stopped. It does not reopen and seek every
-  few seconds. A backward jump still seeks. The 1GB cap is unchanged.
+  few seconds. A backward jump still seeks. The 1GB cap is unchanged. An
+  8s span of 60fps frames at the 960 proxy still fits under that cap.
 - Hard cap stays **1GB** (`1024ull << 20`) plus `RoomFor`: leave at least 2GB
   physical RAM free (or 1/5 of RAM, whichever is larger). Do not raise the cap.
 - Solids are not cached. Audio tracks are not cached. Green-screen tracks are not cached: `playerGS` / `gsMore` decode them. A background decoder on a GS clip turned the whole preview black.
-- Once the on-screen clip has about 4s cached ahead, the next clip is cached
+- Once the on-screen clip has about 1.5s cached ahead, the next clip is cached
   before it. A clip that reaches the end of its audio does not seek again.
 - The clip that is actually on screen is cached before the one underneath it.
-  While a clip is already playing, a cache miss keeps the last picture. It does
-  not walk frames on the UI thread. The same cached frame is not uploaded again.
-  A cold cut may still grab one frame, and `EnsurePlayerForClip` still walks at
-  most 4 if the cache does not have that clip yet.
+  While playing, no decoder walks more than 4 frames on the UI thread. A cache
+  hit shows that frame. A miss still steps the decoder, so the picture does not
+  freeze on the last cached frame.
 - `gRam.Tick` is skipped while export or ASR is running. Export does **not**
   use this cache, and it must not buffer full-resolution frames.
 - `PrefetchUpcoming` looks 8s ahead for the next picture change on any channel
