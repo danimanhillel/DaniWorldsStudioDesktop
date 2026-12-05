@@ -10274,7 +10274,7 @@ static bool PanelUnderPointer(bool& keepOv, bool& keepGs) {
     if (!strcmp(n, "Transform") || !strcmp(n, "Green screen")) { keepGs = true; return true; }
     if (!strcmp(n, "Bus grade") || !strcmp(n, "Subtitle") || !strcmp(n, "Subtitle style")
         || !strcmp(n, "Audio Effects") || !strcmp(n, "Clip color") || !strcmp(n, "Library clip")
-        || !strcmp(n, "Title") || !strcmp(n, "Animation"))
+        || !strcmp(n, "Title") || (strstr(n, "###Title") != nullptr) || !strcmp(n, "Animation"))
         return true;
     return false;
 }
@@ -16215,7 +16215,9 @@ int main(int argc, char* argv[]) {
             PlacePanel(0.0f);
             bool open = true;
             if (ClickOutsidePanels()) open = false;
-            if (ImGui::Begin("Title", &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
+            char titleBar[96];
+            snprintf(titleBar, sizeof(titleBar), "%s###Title", TitleKindName(titles[selectedTitle].kind));
+            if (ImGui::Begin(titleBar, &open, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse)) {
                 TitleCard& card = titles[selectedTitle];
                 if (titleEditId != selectedTitle) {
                     LoadTitleField(0, card.text);
