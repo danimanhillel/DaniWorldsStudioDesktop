@@ -15,7 +15,7 @@
 #include <thread>
 #include <mutex>
 #include <atomic>
-#include <condition_variable>
+#include <chrono>
 #include <map>
 #include <deque>
 #include <sstream>
@@ -1549,8 +1549,12 @@ struct PreviewRam {
                 if (r.b >= af - 0.25f && r.a <= at + 0.25f) useful = true;
             }
             bool frontNeeds = false;
-            if (!merged.empty() && merged[0].rank < -0.75f && activeMedia != merged[0].media && !nearReady(merged[0]))
-                frontNeeds = true;
+            if (!merged.empty() && merged[0].rank < -0.75f && !nearReady(merged[0])) {
+                bool otherFile = activeMedia != merged[0].media;
+                bool otherSpan = activeMedia == merged[0].media
+                    && (at < merged[0].a - 0.30f || af > merged[0].b + 0.30f);
+                frontNeeds = otherFile || otherSpan;
+            }
             if (!useful || frontNeeds) gen.fetch_add(1);
             return;
         }
@@ -7830,6 +7834,242 @@ void ExportSession::Cancel() {
 
 ExportSession gExport;
 
+struct OverlayFeed {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::thread thr;
+    bool stop = false;
+    bool booted = false;
+    int media = -1;
+    std::string path;
+    float want = -1.0f;
+    int epoch = 0;
+    std::vector<uint8_t> rgba;
+    int w = 0;
+    int h = 0;
+    float pts = -1.0f;
+    bool has = false;
+    bool failed = false;
+};
+static OverlayFeed gOverlay;
+
+static void OverlayThread() {
+#ifdef _WIN32
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
+    AVFormatContext* fmt = nullptr;
+    AVCodecContext* ctx = nullptr;
+    AVFrame* frame = nullptr;
+    AVPacket* pkt = nullptr;
+    SwsContext* sws = nullptr;
+    HwDec* hw = nullptr;
+    int stream = -1;
+    int openMedia = -1;
+    std::string openPath;
+    int openEpoch = -1;
+    int dw = 0, dh = 0;
+    std::vector<uint8_t> rgba;
+    float lastPts = -1.0f;
+    bool png = false;
+    auto closeDec = [&]() {
+        if (sws) { sws_freeContext(sws); sws = nullptr; }
+        if (pkt) av_packet_free(&pkt);
+        if (frame) av_frame_free(&frame);
+        if (ctx) avcodec_free_context(&ctx);
+        if (hw) { hw->Free(); delete hw; hw = nullptr; }
+        if (fmt) avformat_close_input(&fmt);
+        stream = -1;
+        openMedia = -1;
+        openPath.clear();
+        openEpoch = -1;
+        dw = 0;
+        dh = 0;
+        rgba.clear();
+        lastPts = -1.0f;
+    };
+    while (true) {
+        int wantMedia = -1;
+        std::string wantPath;
+        float want = -1.0f;
+        int epoch = 0;
+        {
+            std::unique_lock<std::mutex> lk(gOverlay.mu);
+            gOverlay.cv.wait(lk, [&] { return gOverlay.stop || (gOverlay.media >= 0 && gOverlay.want >= 0.0f); });
+            if (gOverlay.stop) break;
+            wantMedia = gOverlay.media;
+            wantPath = gOverlay.path;
+            want = gOverlay.want;
+            epoch = gOverlay.epoch;
+        }
+        if (wantMedia != openMedia || wantPath != openPath || epoch != openEpoch) {
+            closeDec();
+            bool opened = avformat_open_input(&fmt, wantPath.c_str(), nullptr, nullptr) >= 0
+                && avformat_find_stream_info(fmt, nullptr) >= 0;
+            stream = -1;
+            if (opened) {
+                for (unsigned i = 0; i < fmt->nb_streams; i++) {
+                    if (fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { stream = (int)i; break; }
+                }
+            }
+            const AVCodec* codec = (opened && stream >= 0) ? avcodec_find_decoder(fmt->streams[stream]->codecpar->codec_id) : nullptr;
+            const char* how = "CPU";
+            if (!opened || stream < 0 || !codec || !OpenDecoder(ctx, codec, fmt->streams[stream]->codecpar, hw, how, false)) {
+                closeDec();
+                std::unique_lock<std::mutex> lk(gOverlay.mu);
+                if (gOverlay.epoch == epoch) gOverlay.failed = true;
+                gOverlay.cv.wait(lk, [&] { return gOverlay.stop || gOverlay.epoch != epoch; });
+                continue;
+            }
+            frame = av_frame_alloc();
+            pkt = av_packet_alloc();
+            if (!frame || !pkt) {
+                closeDec();
+                continue;
+            }
+            openMedia = wantMedia;
+            openPath = wantPath;
+            openEpoch = epoch;
+            png = PathIsPng(wantPath);
+            lastPts = -1.0f;
+            int64_t ts = (int64_t)(std::max(0.0f, want) / av_q2d(fmt->streams[stream]->time_base));
+            av_seek_frame(fmt, stream, ts, AVSEEK_FLAG_BACKWARD);
+            avcodec_flush_buffers(ctx);
+        } else if (lastPts < 0.0f || want + 0.12f < lastPts || want > lastPts + 1.5f) {
+            int64_t ts = (int64_t)(std::max(0.0f, want) / av_q2d(fmt->streams[stream]->time_base));
+            av_seek_frame(fmt, stream, ts, AVSEEK_FLAG_BACKWARD);
+            avcodec_flush_buffers(ctx);
+            lastPts = -1.0f;
+        }
+        int produced = 0;
+        int reads = 0;
+        while (reads < 48 && produced < 8) {
+            {
+                std::lock_guard<std::mutex> lk(gOverlay.mu);
+                if (gOverlay.stop || gOverlay.epoch != epoch) break;
+                if (gOverlay.want > want) want = gOverlay.want;
+            }
+            if (lastPts >= 0.0f && lastPts + 0.03f >= want) break;
+            if (av_read_frame(fmt, pkt) < 0) break;
+            reads++;
+            if (pkt->stream_index != stream) { av_packet_unref(pkt); continue; }
+            int send = avcodec_send_packet(ctx, pkt);
+            av_packet_unref(pkt);
+            if (send < 0 && send != AVERROR(EAGAIN)) continue;
+            while (avcodec_receive_frame(ctx, frame) == 0) {
+                AVFrame* src = DownloadFrame(hw, frame);
+                if (!src || src->width <= 0 || src->height <= 0) continue;
+                if (!sws || dw < 2 || dh < 2) {
+                    int edge = std::max(src->width, src->height);
+                    dw = src->width;
+                    dh = src->height;
+                    if (edge > 960) {
+                        double s = 960.0 / (double)edge;
+                        dw = std::max(2, (int)std::lround(src->width * s) & ~1);
+                        dh = std::max(2, (int)std::lround(src->height * s) & ~1);
+                    }
+                    if (sws) { sws_freeContext(sws); sws = nullptr; }
+                    sws = sws_getContext(src->width, src->height, (AVPixelFormat)src->format, dw, dh, AV_PIX_FMT_RGBA,
+                                         SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+                    if (sws && png) KeepSwsAlpha(sws);
+                    rgba.assign((size_t)dw * (size_t)dh * 4, 0);
+                }
+                if (!sws || rgba.empty()) continue;
+                uint8_t* dstData[1] = { rgba.data() };
+                int dstLines[1] = { dw * 4 };
+                sws_scale(sws, src->data, src->linesize, 0, src->height, dstData, dstLines);
+                if (!png) OpaqueIfNoAlpha(rgba.data(), dw, dh, dw * 4, (AVPixelFormat)src->format);
+                float pts = lastPts < 0.0f ? want : lastPts + 0.033f;
+                if (frame->best_effort_timestamp != AV_NOPTS_VALUE)
+                    pts = (float)(frame->best_effort_timestamp * av_q2d(fmt->streams[stream]->time_base));
+                if (lastPts >= 0.0f && pts + 0.02f < lastPts) continue;
+                lastPts = pts;
+                {
+                    std::lock_guard<std::mutex> lk(gOverlay.mu);
+                    if (gOverlay.epoch == epoch) {
+                        gOverlay.rgba = rgba;
+                        gOverlay.w = dw;
+                        gOverlay.h = dh;
+                        gOverlay.pts = pts;
+                        gOverlay.has = true;
+                        gOverlay.failed = false;
+                    }
+                }
+                produced++;
+                if (pts + 0.03f >= want) break;
+            }
+            if (lastPts >= 0.0f && lastPts + 0.03f >= want) break;
+        }
+        {
+            std::unique_lock<std::mutex> lk(gOverlay.mu);
+            if (gOverlay.stop) break;
+            bool caught = lastPts >= 0.0f && gOverlay.want <= lastPts + 0.03f;
+            if (gOverlay.epoch == epoch && (produced == 0 || caught)) {
+                gOverlay.cv.wait_for(lk, std::chrono::milliseconds(produced == 0 ? 12 : 8), [&] {
+                    if (gOverlay.stop || gOverlay.epoch != epoch) return true;
+                    return caught && gOverlay.want > lastPts + 0.03f;
+                });
+            }
+        }
+    }
+    closeDec();
+#ifdef _WIN32
+    CoUninitialize();
+#endif
+}
+
+static void OverlayRequest(int mediaId, const std::string& path, float mediaT) {
+    if (mediaId < 0 || path.empty() || IsSolidPath(path)) return;
+    std::lock_guard<std::mutex> lk(gOverlay.mu);
+    bool changed = gOverlay.media != mediaId || gOverlay.path != path;
+    gOverlay.media = mediaId;
+    gOverlay.path = path;
+    gOverlay.want = mediaT < 0.0f ? 0.0f : mediaT;
+    if (changed) {
+        gOverlay.epoch++;
+        gOverlay.has = false;
+        gOverlay.failed = false;
+        gOverlay.pts = -1.0f;
+    }
+    if (!gOverlay.booted) {
+        gOverlay.booted = true;
+        gOverlay.thr = std::thread(OverlayThread);
+    }
+    gOverlay.cv.notify_all();
+}
+
+static bool OverlayPublish(VideoPlayer* p, int mediaId, float mediaT) {
+    if (!p || mediaId < 0) return false;
+    std::vector<uint8_t> copy;
+    int w = 0, h = 0;
+    float pts = -1.0f;
+    {
+        std::lock_guard<std::mutex> lk(gOverlay.mu);
+        if (!gOverlay.has || gOverlay.media != mediaId || gOverlay.rgba.empty()) return false;
+        if (gOverlay.pts > mediaT + 0.20f) return false;
+        copy = gOverlay.rgba;
+        w = gOverlay.w;
+        h = gOverlay.h;
+        pts = gOverlay.pts;
+    }
+    if (w < 2 || h < 2 || !p->ShowRGBA(copy.data(), w, h)) return false;
+    p->lastPts = pts;
+    return true;
+}
+
+static bool OverlayFailed() {
+    std::lock_guard<std::mutex> lk(gOverlay.mu);
+    return gOverlay.failed && !gOverlay.has;
+}
+
+static void OverlayStop() {
+    {
+        std::lock_guard<std::mutex> lk(gOverlay.mu);
+        gOverlay.stop = true;
+        gOverlay.cv.notify_all();
+    }
+    if (gOverlay.thr.joinable()) gOverlay.thr.join();
+}
+
 void EnsurePlayerForClip(int clipIdx);
 
 void SyncPreview(int topClip, float dt) {
@@ -7854,6 +8094,19 @@ void SyncPreview(int topClip, float dt) {
         previewStatus = buf;
         PumpAudio();
         return;
+    }
+    if (!(player->fmtCtx || (player->still && player->hasFrame)) && mid >= 0 && mid < (int)media.size()
+        && media[mid].type != "image" && media[mid].type != "audio" && !IsSolidPath(media[mid].path)) {
+        OverlayRequest(mid, media[mid].path, mediaT);
+        if (OverlayPublish(player, mid, mediaT)) {
+            shownLocal = mediaT;
+            playerFileId = mid;
+            playingMediaId = mid;
+            playingClip = topClip;
+            previewStatus = "Live";
+            PumpAudio();
+            return;
+        }
     }
     if (playing && gRam.BusyNear(mid, mediaT)) {
         if (playerFileId == mid && player->fmtCtx && player->lastPts >= 0.0) {
@@ -12020,9 +12273,20 @@ void EnsurePlayerForClip(int clipIdx) {
     if (playingClip != clipIdx) ParkLiveDecoder();
     bool bgLive = (playerB && playerB->hasFrame && playingClipB >= 0)
         || (playerUnder && playerUnder->hasFrame && playingClipUnder >= 0);
-    if (isPlaying && bgLive && !image && !gRam.Has(mid, mediaT)) {
-        previewStatus = "Opening...";
-        return;
+    if (isPlaying && bgLive && !image && !IsSolidPath(media[mid].path) && !gRam.Has(mid, mediaT)) {
+        OverlayRequest(mid, media[mid].path, mediaT);
+        if (OverlayPublish(player, mid, mediaT)) {
+            playingClip = clipIdx;
+            playingMediaId = mid;
+            playerFileId = mid;
+            shownLocal = player->lastPts >= 0.0 ? (float)player->lastPts : mediaT;
+            previewStatus = "Live";
+            return;
+        }
+        if (!OverlayFailed()) {
+            previewStatus = "Opening...";
+            return;
+        }
     }
     previewStatus = "Opening...";
     shownLocal = -1000.0f;
@@ -12116,6 +12380,11 @@ void PrefetchUpcoming(int top) {
     float cutMedia = image ? 0.0f : clips[best].sourceOffset + ClipLocalTime(best, cutWhen) * speed;
     if (cutMedia < 0) cutMedia = 0;
     if (image ? gRam.Has(mid, 0.0f) : gRam.Has(mid, cutMedia)) return;
+    if (!image && !IsSolidPath(media[mid].path) && changeAt > currentTime + 0.03f && changeAt < currentTime + 2.0f) {
+        bool liveDec = player && (player->fmtCtx || player->still);
+        if (liveDec || !player || !player->hasFrame)
+            OverlayRequest(mid, media[mid].path, cutMedia);
+    }
     if (mid == playingMediaId && playerFileId == mid && player && player->fmtCtx && nowTop >= 0
         && nowTop < (int)clips.size() && clips[nowTop].mediaId >= 0 && clips[nowTop].mediaId < (int)media.size()) {
         float curSpeed = std::max(0.05f, clips[nowTop].speed);
@@ -18084,6 +18353,7 @@ int main(int argc, char* argv[]) {
     }
 
 #ifdef HAVE_FFMPEG
+    OverlayStop();
     gRam.Stop();
     if (gExport.active) gExport.Cancel();
     if (player) { delete player; player = nullptr; }

@@ -331,8 +331,16 @@ the `K` line. Old projects omit it.
   `playerUnder` / `playerB` / `playerNext` when that player is already on the
   clip. If the decoder it would replace is still on screen underneath, that
   decoder is parked into `playerB` or `playerUnder` and keeps stepping. The
-  new clip is not opened on the UI thread while that parked decoder is live.
-  It does **not** walk hundreds of frames on the UI thread, and it does
+  new clip is not opened on the UI thread while that parked decoder is live
+  and the cache does not yet have its frame: a CPU decoder (`OverlayFeed`)
+  reads it on its own thread, including the same file at another source time,
+  and the UI thread only uploads the finished frame (`ShowRGBA`). That is why
+  a clip on a higher channel stays on screen during playback. It must not
+  wait until pause. The cache is still preferred once it has the frame.
+  `gRam.Tick` retargets the cache worker when the on-screen clip is the same
+  file but a different time range. `PrefetchUpcoming` asks that CPU decoder
+  to sit on the next cut up to 2s ahead. It still does not `Open` on the UI
+  thread. It does **not** walk hundreds of frames on the UI thread, and it does
   **not** `GrabFrame` a decoder that is still the previous file
   (`playerFileId`). A same-file cut seeks only when the source times do not
   meet. Audio for a clip that starts at the cut is opened before the cut.
