@@ -7320,7 +7320,7 @@ void ExportSession::Step() {
     }
     bool limitFx = false;
     std::vector<uint8_t> fxBefore;
-    if (top >= 0 && top < (int)clips.size() && ClipLeavesGap(top, 1.0f)) {
+    if (top >= 0 && top < (int)clips.size() && (ClipLeavesGap(top, 1.0f) || !clips[top].masks.empty())) {
         for (const OverlayFx& o : gOverlays) {
             if ((float)t >= o.start && (float)t < o.start + o.duration) { limitFx = true; break; }
         }
@@ -7352,12 +7352,23 @@ void ExportSession::Step() {
                 float dy = (y + 0.5f) - cy;
                 float lx = dx * cs + dy * sn;
                 float ly = -dx * sn + dy * cs;
-                if (std::fabs(lx) <= hw && std::fabs(ly) <= hh) continue;
+                bool inside = std::fabs(lx) <= hw && std::fabs(ly) <= hh;
+                float keep = inside ? 1.0f : 0.0f;
+                if (inside && !posed.masks.empty() && hw > 0.5f && hh > 0.5f)
+                    keep = MaskCoverAt(&posed, lx / (hw * 2.0f) + 0.5f, ly / (hh * 2.0f) + 0.5f);
+                if (keep >= 0.999f) continue;
                 size_t i = ((size_t)y * (size_t)w + (size_t)x) * 4;
-                canvas[i] = fxBefore[i];
-                canvas[i + 1] = fxBefore[i + 1];
-                canvas[i + 2] = fxBefore[i + 2];
-                canvas[i + 3] = fxBefore[i + 3];
+                if (keep <= 0.001f) {
+                    canvas[i] = fxBefore[i];
+                    canvas[i + 1] = fxBefore[i + 1];
+                    canvas[i + 2] = fxBefore[i + 2];
+                    canvas[i + 3] = fxBefore[i + 3];
+                } else {
+                    for (int ch = 0; ch < 4; ch++) {
+                        float v = (float)fxBefore[i + ch] * (1.0f - keep) + (float)canvas[i + ch] * keep;
+                        canvas[i + ch] = (uint8_t)std::lround(v);
+                    }
+                }
             }
         }
     }
@@ -8347,7 +8358,61 @@ static bool SaveViewTex(int rx, int gy, int rw, int rh) {
     return true;
 }
 
-static void RestoreViewOutside(int rx, int ry, int rw, int rh, int gy, int screenW, int screenH, const ImVec2 q[4]) {
+static bool EmitMaskFans(int clip, ImVec2 view0, ImVec2 view1) {
+    if (clip < 0 || clip >= (int)clips.size() || clips[clip].masks.empty()) return false;
+    const Clip& c = clips[clip];
+    ImVec2 boxA, boxB;
+    FitAspectBox(view0, view1, ClipPixelAspect(clip), boxA, boxB);
+    float ox = c.gsX, oy = c.gsY, sc = c.gsScale, asp = c.gsAspect, rot = c.gsRot, cover = 1.0f;
+    PoseClip(c, currentTime, ox, oy, sc, asp, rot, cover);
+    float pw = std::max(1.0f, boxB.x - boxA.x);
+    float ph = std::max(1.0f, boxB.y - boxA.y);
+    if (asp < 0.05f) asp = 1.0f;
+    float cx = (boxA.x + boxB.x) * 0.5f + ox * pw * 0.5f;
+    float cy = (boxA.y + boxB.y) * 0.5f + oy * ph * 0.5f;
+    float hw = pw * 0.5f * sc * asp;
+    float hh = ph * 0.5f * sc;
+    if (hw < 1.0f || hh < 1.0f) return false;
+    float rad = rot * 0.01745329252f;
+    float cs = cosf(rad), sn = sinf(rad);
+    int n = (int)c.masks.size();
+    if (n > 4) n = 4;
+    for (int mi = 0; mi < n; mi++) {
+        const ClipMask& m = c.masks[mi];
+        float aspect = m.aspect < 0.15f ? 0.15f : m.aspect;
+        float sz = m.size < 0.04f ? 0.04f : m.size;
+        float originY = MaskField(m.kind, 0.0f, 0.0f) < 0.0f ? 0.0f : -0.25f;
+        auto screenAt = [&](float px, float py, float& sx, float& sy) {
+            float u = px * (sz * aspect) + (0.5f + m.x * 0.5f);
+            float v = py * sz + (0.5f + m.y * 0.5f);
+            float lx = (u - 0.5f) * hw * 2.0f;
+            float ly = (v - 0.5f) * hh * 2.0f;
+            sx = cx + lx * cs - ly * sn;
+            sy = cy + lx * sn + ly * cs;
+        };
+        float hx, hy;
+        screenAt(0.0f, originY, hx, hy);
+        glBegin(GL_TRIANGLE_FAN);
+        glVertex2f(hx, hy);
+        for (int s = 0; s <= 64; s++) {
+            float ang = (float)(s % 64) / 64.0f * 6.2831853f;
+            float dx = cosf(ang), dy = sinf(ang);
+            float lo = 0.0f, hi = 2.6f;
+            for (int k = 0; k < 9; k++) {
+                float mid = (lo + hi) * 0.5f;
+                if (MaskField(m.kind, dx * mid, originY + dy * mid) < 0.0f) lo = mid;
+                else hi = mid;
+            }
+            float sx, sy;
+            screenAt(dx * lo, originY + dy * lo, sx, sy);
+            glVertex2f(sx, sy);
+        }
+        glEnd();
+    }
+    return true;
+}
+
+static void RestoreViewOutside(int rx, int ry, int rw, int rh, int gy, int screenW, int screenH, const ImVec2 q[4], int maskClip = -1, ImVec2 view0 = ImVec2(0, 0), ImVec2 view1 = ImVec2(0, 0)) {
     if (!gFxKeep || rw < 2 || rh < 2) return;
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
@@ -8366,12 +8431,15 @@ static void RestoreViewOutside(int rx, int ry, int rw, int rh, int gy, int scree
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glLoadIdentity();
-    glBegin(GL_QUADS);
-    glVertex2f(q[0].x, q[0].y);
-    glVertex2f(q[1].x, q[1].y);
-    glVertex2f(q[2].x, q[2].y);
-    glVertex2f(q[3].x, q[3].y);
-    glEnd();
+    bool masked = EmitMaskFans(maskClip, view0, view1);
+    if (!masked) {
+        glBegin(GL_QUADS);
+        glVertex2f(q[0].x, q[0].y);
+        glVertex2f(q[1].x, q[1].y);
+        glVertex2f(q[2].x, q[2].y);
+        glVertex2f(q[3].x, q[3].y);
+        glEnd();
+    }
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glStencilFunc(GL_EQUAL, 0, 0xFF);
     glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
@@ -17531,7 +17599,7 @@ int main(int argc, char* argv[]) {
             ImVec2 boxA, boxB, q[4];
             FitAspectBox(view0, view1, ClipPixelAspect(clip), boxA, boxB);
             PictureCorners(boxA, boxB, posed.gsX, posed.gsY, posed.gsScale, posed.gsAspect, posed.gsRot, q);
-            RestoreViewOutside(rx, ry, rw, rh, gy, screenW, screenH, q);
+            RestoreViewOutside(rx, ry, rw, rh, gy, screenW, screenH, q, clip, view0, view1);
         };
         bool drewBgFx = false;
         if (fxOther < 0 && bgShowN == 2) {
@@ -17680,7 +17748,8 @@ int main(int argc, char* argv[]) {
         bool laneMask = false;
         int mrx = 0, mry = 0, mrw = 0, mrh = 0, mgy = 0, msw = 0, msh = 0;
         ImVec2 mq[4];
-        if (topClip >= 0 && topClip < (int)clips.size() && ClipLeavesGap(topClip, 1.0f)) {
+        if (topClip >= 0 && topClip < (int)clips.size()
+            && (ClipLeavesGap(topClip, 1.0f) || !clips[topClip].masks.empty())) {
             for (const OverlayFx& o : gOverlays) {
                 if (currentTime >= o.start && currentTime < o.start + o.duration) { laneMask = true; break; }
             }
@@ -17709,7 +17778,7 @@ int main(int argc, char* argv[]) {
             }
         }
         OverlayDrawGL(view0.x, view0.y, view1.x, view1.y, currentTime, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
-        if (laneMask) RestoreViewOutside(mrx, mry, mrw, mrh, mgy, msw, msh, mq);
+        if (laneMask) RestoreViewOutside(mrx, mry, mrw, mrh, mgy, msw, msh, mq, topClip, view0, view1);
         if (pglUseProgram) pglUseProgram(0);
         if (previewPlate >= 0 && previewPlate < (int)clips.size()) {
             int mid = clips[previewPlate].mediaId;
