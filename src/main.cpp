@@ -12575,7 +12575,7 @@ bool SaveProject(const std::string& path) {
         if (c.anim >= 0)
             fprintf(f, "A %d %d %.3f %d %.3f %.3f 1 %.3f %.3f %d\n", c.anim, c.animDir, c.animSpeed, c.animOut, c.animZoom, c.animSpin, c.animOpacity, c.animZoom0, c.animIn);
         for (const OverlayFx& o : c.picFx) {
-            fprintf(f, "Q %d %.4f %.4f %.4f %.4f %.4f %.3f %.4f %d %.4f %.4f %.4f %.4f\n",
+            fprintf(f, "Q %d %.4f %.4f %.4f %.4f %.4f %.3f %d %.4f %.4f %.4f %.4f\n",
                     o.kind, o.x, o.y, o.scale, o.rot, o.opacity, o.amount, o.dir < 0 ? -1 : 1,
                     o.knob[0], o.knob[1], o.knob[2], o.knob[3]);
         }
