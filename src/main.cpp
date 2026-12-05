@@ -3599,8 +3599,8 @@ void ExportSession::BlitToCanvas(int idx, const Clip* place, float cover, float 
         return;
     }
     float aspect = place->gsAspect < 0.05f ? 1.0f : place->gsAspect;
-    float cx = ox + fw * 0.5f + place->gsX * w * 0.5f;
-    float cy = oy + fh * 0.5f + place->gsY * h * 0.5f;
+    float cx = ox + fw * 0.5f + place->gsX * (float)fw * 0.5f;
+    float cy = oy + fh * 0.5f + place->gsY * (float)fh * 0.5f;
     float hw = fw * 0.5f * place->gsScale * aspect;
     float hh = fh * 0.5f * place->gsScale;
     float rad = place->gsRot * 0.01745329252f;
@@ -7182,7 +7182,49 @@ void ExportSession::Step() {
         }
     }
     }
+    bool limitFx = false;
+    std::vector<uint8_t> fxBefore;
+    if (top >= 0 && top < (int)clips.size() && ClipLeavesGap(top, 1.0f)) {
+        for (const OverlayFx& o : gOverlays) {
+            if ((float)t >= o.start && (float)t < o.start + o.duration) { limitFx = true; break; }
+        }
+    }
+    if (limitFx) fxBefore = canvas;
     OverlayStamp(canvas.data(), w, h, (float)t);
+    if (limitFx && fxBefore.size() == canvas.size()) {
+        Clip posed = clips[top];
+        float cover = 1.0f;
+        PoseClip(posed, (float)t, posed.gsX, posed.gsY, posed.gsScale, posed.gsAspect, posed.gsRot, cover);
+        float picAspect = 16.0f / 9.0f;
+        if (posed.mediaId >= 0 && posed.mediaId < (int)media.size() && media[posed.mediaId].aspect > 0.05f)
+            picAspect = media[posed.mediaId].aspect;
+        float frameW = (float)w, frameH = (float)h;
+        float areaAspect = frameW / std::max(1.0f, frameH);
+        float boxW = frameW, boxH = frameH, boxX = 0.0f, boxY = 0.0f;
+        if (picAspect > areaAspect) { boxH = frameW / picAspect; boxY = (frameH - boxH) * 0.5f; }
+        else { boxW = frameH * picAspect; boxX = (frameW - boxW) * 0.5f; }
+        float aspect = posed.gsAspect < 0.05f ? 1.0f : posed.gsAspect;
+        float cx = boxX + boxW * 0.5f + posed.gsX * boxW * 0.5f;
+        float cy = boxY + boxH * 0.5f + posed.gsY * boxH * 0.5f;
+        float hw = boxW * 0.5f * posed.gsScale * aspect;
+        float hh = boxH * 0.5f * posed.gsScale;
+        float rad = posed.gsRot * 0.01745329252f;
+        float cs = std::cos(rad), sn = std::sin(rad);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                float dx = (x + 0.5f) - cx;
+                float dy = (y + 0.5f) - cy;
+                float lx = dx * cs + dy * sn;
+                float ly = -dx * sn + dy * cs;
+                if (std::fabs(lx) <= hw && std::fabs(ly) <= hh) continue;
+                size_t i = ((size_t)y * (size_t)w + (size_t)x) * 4;
+                canvas[i] = fxBefore[i];
+                canvas[i + 1] = fxBefore[i + 1];
+                canvas[i + 2] = fxBefore[i + 2];
+                canvas[i + 3] = fxBefore[i + 3];
+            }
+        }
+    }
     if (const BusSegment* bs = BusAt((float)t)) GradeCanvas(canvas.data(), w, h, *bs, frameIndex);
     BurnTitles(canvas.data(), w, h, (float)t);
     if (burnSubs && !rifeOn) BurnSubtitles(canvas.data(), w, h, (float)t);
@@ -7870,6 +7912,78 @@ static void PictureCorners(ImVec2 a, ImVec2 b, float ox, float oy, float scale, 
         q[i].x = cx + xs[i] * cs - ys[i] * sn;
         q[i].y = cy + xs[i] * sn + ys[i] * cs;
     }
+}
+
+static GLuint gFxKeep = 0;
+static int gFxKeepW = 0;
+static int gFxKeepH = 0;
+
+static bool SaveViewTex(int rx, int gy, int rw, int rh) {
+    if (rw < 2 || rh < 2) return false;
+    if (!gFxKeep) glGenTextures(1, &gFxKeep);
+    glBindTexture(GL_TEXTURE_2D, gFxKeep);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    if (gFxKeepW != rw || gFxKeepH != rh) {
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, rw, rh, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        gFxKeepW = rw;
+        gFxKeepH = rh;
+    }
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, rx, gy, rw, rh);
+    return true;
+}
+
+static void RestoreViewOutside(int rx, int ry, int rw, int rh, int gy, int screenW, int screenH, const ImVec2 q[4]) {
+    if (!gFxKeep || rw < 2 || rh < 2) return;
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glEnable(GL_STENCIL_TEST);
+    glStencilMask(0xFF);
+    glClearStencil(0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glStencilFunc(GL_ALWAYS, 1, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    glDisable(GL_TEXTURE_2D);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(0, screenW, screenH, 0, -1, 1);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glBegin(GL_QUADS);
+    glVertex2f(q[0].x, q[0].y);
+    glVertex2f(q[1].x, q[1].y);
+    glVertex2f(q[2].x, q[2].y);
+    glVertex2f(q[3].x, q[3].y);
+    glEnd();
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glStencilFunc(GL_EQUAL, 0, 0xFF);
+    glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(rx, gy, rw, rh);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, gFxKeep);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    glColor4f(1.f, 1.f, 1.f, 1.f);
+    float x0 = (float)rx, y0 = (float)ry, x1 = (float)(rx + rw), y1 = (float)(ry + rh);
+    glBegin(GL_QUADS);
+    glTexCoord2f(0, 1); glVertex2f(x0, y0);
+    glTexCoord2f(1, 1); glVertex2f(x1, y0);
+    glTexCoord2f(1, 0); glVertex2f(x1, y1);
+    glTexCoord2f(0, 0); glVertex2f(x0, y1);
+    glEnd();
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glMatrixMode(GL_MODELVIEW);
 }
 
 static void DrawObjectShadow(const ImVec2 q[4], float amount, float thickPx) {
@@ -16742,8 +16856,30 @@ int main(int argc, char* argv[]) {
                 o.duration = std::max(0.05f, clips[clip].duration);
                 timed.push_back(std::move(o));
             }
-            OverlayDrawList(view0.x, view0.y, view1.x, view1.y, currentTime, (int)io.DisplaySize.x, (int)io.DisplaySize.y, timed);
+            int screenW = (int)io.DisplaySize.x;
+            int screenH = (int)io.DisplaySize.y;
+            int rx = (int)std::floor(view0.x);
+            int ry = (int)std::floor(view0.y);
+            int rw = (int)std::ceil(view1.x) - rx;
+            int rh = (int)std::ceil(view1.y) - ry;
+            if (rw < 2 || rh < 2 || screenW < 2 || screenH < 2) return;
+            if (rx < 0) { rw += rx; rx = 0; }
+            if (ry < 0) { rh += ry; ry = 0; }
+            if (rx + rw > screenW) rw = screenW - rx;
+            if (ry + rh > screenH) rh = screenH - ry;
+            if (rw < 2 || rh < 2) return;
+            int gy = screenH - (ry + rh);
+            if (gy < 0) gy = 0;
+            if (!SaveViewTex(rx, gy, rw, rh)) return;
+            OverlayDrawList((float)rx, (float)ry, (float)(rx + rw), (float)(ry + rh), currentTime, screenW, screenH, timed);
             if (pglUseProgram) pglUseProgram(0);
+            Clip posed = clips[clip];
+            float cover = 1.0f;
+            PoseClip(posed, currentTime, posed.gsX, posed.gsY, posed.gsScale, posed.gsAspect, posed.gsRot, cover);
+            ImVec2 boxA, boxB, q[4];
+            FitAspectBox(view0, view1, ClipPixelAspect(clip), boxA, boxB);
+            PictureCorners(boxA, boxB, posed.gsX, posed.gsY, posed.gsScale, posed.gsAspect, posed.gsRot, q);
+            RestoreViewOutside(rx, ry, rw, rh, gy, screenW, screenH, q);
         };
         bool drewBgFx = false;
         if (fxOther < 0 && bgShowN == 2) {
@@ -16887,7 +17023,39 @@ int main(int argc, char* argv[]) {
         for (const auto& tb : thumbBlits)
             BlitVideo(tb.a, tb.b, tb.tex, tb.w, tb.h, tb.c0, tb.c1);
         if (pglUseProgram) pglUseProgram(0);
+        bool laneMask = false;
+        int mrx = 0, mry = 0, mrw = 0, mrh = 0, mgy = 0, msw = 0, msh = 0;
+        ImVec2 mq[4];
+        if (topClip >= 0 && topClip < (int)clips.size() && ClipLeavesGap(topClip, 1.0f)) {
+            for (const OverlayFx& o : gOverlays) {
+                if (currentTime >= o.start && currentTime < o.start + o.duration) { laneMask = true; break; }
+            }
+        }
+        if (laneMask) {
+            msw = (int)io.DisplaySize.x;
+            msh = (int)io.DisplaySize.y;
+            mrx = (int)std::floor(view0.x);
+            mry = (int)std::floor(view0.y);
+            mrw = (int)std::ceil(view1.x) - mrx;
+            mrh = (int)std::ceil(view1.y) - mry;
+            if (mrx < 0) { mrw += mrx; mrx = 0; }
+            if (mry < 0) { mrh += mry; mry = 0; }
+            if (mrx + mrw > msw) mrw = msw - mrx;
+            if (mry + mrh > msh) mrh = msh - mry;
+            mgy = msh - (mry + mrh);
+            if (mgy < 0) mgy = 0;
+            if (mrw < 2 || mrh < 2 || !SaveViewTex(mrx, mgy, mrw, mrh)) laneMask = false;
+            else {
+                Clip posed = clips[topClip];
+                float cover = 1.0f;
+                PoseClip(posed, currentTime, posed.gsX, posed.gsY, posed.gsScale, posed.gsAspect, posed.gsRot, cover);
+                ImVec2 boxA, boxB;
+                FitAspectBox(view0, view1, ClipPixelAspect(topClip), boxA, boxB);
+                PictureCorners(boxA, boxB, posed.gsX, posed.gsY, posed.gsScale, posed.gsAspect, posed.gsRot, mq);
+            }
+        }
         OverlayDrawGL(view0.x, view0.y, view1.x, view1.y, currentTime, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
+        if (laneMask) RestoreViewOutside(mrx, mry, mrw, mrh, mgy, msw, msh, mq);
         if (pglUseProgram) pglUseProgram(0);
         if (previewPlate >= 0 && previewPlate < (int)clips.size()) {
             int mid = clips[previewPlate].mediaId;
