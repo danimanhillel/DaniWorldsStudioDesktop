@@ -295,26 +295,32 @@ the `K` line. Old projects omit it.
 
 - Estimated proxy size `<= 200MB` (`200ull << 20`), or an image: cache the
   **whole** clip, but only when the clip is near the playhead (2s behind,
-  14s ahead).
-- Larger clips: a window around the playhead (1s behind, 9s ahead). The
-  decoded source span is capped at 11s. Evict a cached frame only when it is
+  20s ahead).
+- Larger clips: a window around the playhead (1s behind, 14s ahead). The
+  decoded source span is capped at 15s. Evict a cached frame only when it is
   outside `a - 0.15` .. `b + 1.0`, so the playhead does not catch the edge.
+  The cache decoder stays open and keeps reading the same file when the next
+  window continues from where it stopped. It does not reopen and seek every
+  few seconds. A backward jump still seeks. The 1GB cap is unchanged.
 - Hard cap stays **1GB** (`1024ull << 20`) plus `RoomFor`: leave at least 2GB
   physical RAM free (or 1/5 of RAM, whichever is larger). Do not raise the cap.
 - Solids are not cached. Audio tracks are not cached. Green-screen tracks are not cached: `playerGS` / `gsMore` decode them. A background decoder on a GS clip turned the whole preview black.
-- Once the on-screen clip has about 1.5s cached ahead, the next clip is cached
+- Once the on-screen clip has about 4s cached ahead, the next clip is cached
   before it. A clip that reaches the end of its audio does not seek again.
 - The clip that is actually on screen is cached before the one underneath it.
-  While playing, no decoder walks more than 4 frames on the UI thread.
+  While a clip is already playing, a cache miss keeps the last picture. It does
+  not walk frames on the UI thread. The same cached frame is not uploaded again.
+  A cold cut may still grab one frame, and `EnsurePlayerForClip` still walks at
+  most 4 if the cache does not have that clip yet.
 - `gRam.Tick` is skipped while export or ASR is running. Export does **not**
   use this cache, and it must not buffer full-resolution frames.
-- `PrefetchUpcoming` looks 5s ahead for the next picture change on any channel
+- `PrefetchUpcoming` looks 8s ahead for the next picture change on any channel
   (the clip underneath when this one ends, or a clip that cuts in on top).
   It parks `playerNext` at the **media time of the handoff** (`cutMedia`),
   seeks only when that decoder has no frame or is already past the cut, and
   then walks at most 3 frames per tick. It does **not** skip the decoder just
   because `Covered()` is true. Skip it only when `gRam.Has` has the handoff
-  frame. Audio for a clip that starts within 5s is opened then, not on the cut.
+  frame. Audio for a clip that starts within 8s is opened then, not on the cut.
 - At the cut, `EnsurePlayerForClip` shows the cached frame, or promotes
   `playerUnder` / `playerB` / `playerNext` when that player is already on the
   clip. It does **not** walk hundreds of frames on the UI thread, and it does

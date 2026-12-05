@@ -841,6 +841,38 @@ struct PreviewRam {
     Task pending;
     bool hasTask = false;
     bool busy = false;
+    struct Live {
+        AVFormatContext* fmt = nullptr;
+        AVCodecContext* ctx = nullptr;
+        HwDec* hw = nullptr;
+        AVFrame* frame = nullptr;
+        AVPacket* pkt = nullptr;
+        SwsContext* sws = nullptr;
+        int stream = -1;
+        int media = -1;
+        int dw = 0;
+        int dh = 0;
+        float lastPts = -1;
+        std::string path;
+        std::vector<uint8_t> rgba;
+        void Close() {
+            if (sws) sws_freeContext(sws);
+            sws = nullptr;
+            if (pkt) av_packet_free(&pkt);
+            if (frame) av_frame_free(&frame);
+            if (ctx) avcodec_free_context(&ctx);
+            if (hw) { hw->Free(); delete hw; hw = nullptr; }
+            if (fmt) avformat_close_input(&fmt);
+            stream = -1;
+            media = -1;
+            dw = 0;
+            dh = 0;
+            lastPts = -1;
+            path.clear();
+            rgba.clear();
+        }
+    };
+    Live live;
 
     ~PreviewRam() { Stop(); }
 
@@ -918,115 +950,118 @@ struct PreviewRam {
     }
 
     void Decode(const Task& task) {
-        struct Dec {
-            AVFormatContext* fmt = nullptr;
-            AVCodecContext* ctx = nullptr;
-            HwDec* hw = nullptr;
-            AVFrame* frame = nullptr;
-            AVPacket* pkt = nullptr;
-            SwsContext* sws = nullptr;
-            ~Dec() {
-                if (sws) sws_freeContext(sws);
-                if (pkt) av_packet_free(&pkt);
-                if (frame) av_frame_free(&frame);
-                if (ctx) avcodec_free_context(&ctx);
-                if (hw) { hw->Free(); delete hw; }
-                if (fmt) avformat_close_input(&fmt);
+        bool reuse = live.fmt && live.ctx && live.frame && live.pkt && live.media == task.media && live.path == task.path && live.stream >= 0;
+        if (reuse && !task.image && task.to <= live.lastPts + 0.04f) {
+            if (Has(task.media, task.to)) {
+                MarkDone(task.media, task.from, task.to);
+                return;
             }
-        } dec;
-        if (avformat_open_input(&dec.fmt, task.path.c_str(), nullptr, nullptr) < 0 ||
-            avformat_find_stream_info(dec.fmt, nullptr) < 0) {
-            MarkDone(task.media, task.from, task.to);
-            return;
+            reuse = false;
         }
-        int stream = -1;
-        for (unsigned i = 0; i < dec.fmt->nb_streams; i++) {
-            if (dec.fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { stream = (int)i; break; }
-        }
-        const AVCodec* codec = stream >= 0 ? avcodec_find_decoder(dec.fmt->streams[stream]->codecpar->codec_id) : nullptr;
-        const char* how = "CPU";
-        if (stream < 0 || !codec || !OpenDecoder(dec.ctx, codec, dec.fmt->streams[stream]->codecpar, dec.hw, how)) {
-            MarkDone(task.media, task.from, task.to);
-            return;
-        }
-        dec.frame = av_frame_alloc();
-        dec.pkt = av_packet_alloc();
-        if (!dec.frame || !dec.pkt) return;
-        float resume = task.from;
-        {
-            std::lock_guard<std::mutex> lk(mu);
-            auto it = slots.find(task.media);
-            if (it != slots.end()) {
-                for (const Frame& f : it->second.frames)
-                    if (f.pts >= task.from - 0.02f && f.pts < task.to && f.pts > resume) resume = f.pts;
+        if (reuse && !task.image && task.from > live.lastPts + 0.75f) reuse = false;
+        float resume = live.lastPts;
+        if (!reuse) {
+            live.Close();
+            if (avformat_open_input(&live.fmt, task.path.c_str(), nullptr, nullptr) < 0 ||
+                avformat_find_stream_info(live.fmt, nullptr) < 0) {
+                live.Close();
+                MarkDone(task.media, task.from, task.to);
+                return;
             }
+            int stream = -1;
+            for (unsigned i = 0; i < live.fmt->nb_streams; i++) {
+                if (live.fmt->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO) { stream = (int)i; break; }
+            }
+            const AVCodec* codec = stream >= 0 ? avcodec_find_decoder(live.fmt->streams[stream]->codecpar->codec_id) : nullptr;
+            const char* how = "CPU";
+            if (stream < 0 || !codec || !OpenDecoder(live.ctx, codec, live.fmt->streams[stream]->codecpar, live.hw, how)) {
+                live.Close();
+                MarkDone(task.media, task.from, task.to);
+                return;
+            }
+            live.frame = av_frame_alloc();
+            live.pkt = av_packet_alloc();
+            if (!live.frame || !live.pkt) { live.Close(); return; }
+            live.stream = stream;
+            live.media = task.media;
+            live.path = task.path;
+            resume = task.from;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                auto it = slots.find(task.media);
+                if (it != slots.end()) {
+                    for (const Frame& f : it->second.frames)
+                        if (f.pts >= task.from - 0.02f && f.pts < task.to && f.pts > resume) resume = f.pts;
+                }
+            }
+            if (!task.image && resume > 0.02f) {
+                int64_t ts = (int64_t)(resume / av_q2d(live.fmt->streams[stream]->time_base));
+                av_seek_frame(live.fmt, stream, ts, AVSEEK_FLAG_BACKWARD);
+                avcodec_flush_buffers(live.ctx);
+            }
+            live.lastPts = -1;
         }
-        if (!task.image && resume > 0.02f) {
-            int64_t ts = (int64_t)(resume / av_q2d(dec.fmt->streams[stream]->time_base));
-            av_seek_frame(dec.fmt, stream, ts, AVSEEK_FLAG_BACKWARD);
-            avcodec_flush_buffers(dec.ctx);
-        }
-        int dw = 0, dh = 0;
-        std::vector<uint8_t> rgba;
-        float lastKeep = -1;
         bool eof = false;
         int spins = 0;
         while (!stop.load() && !pause.load() && task.gen == gen.load() && spins < 200000) {
             spins++;
-            if (av_read_frame(dec.fmt, dec.pkt) < 0) { eof = true; break; }
-            if (dec.pkt->stream_index != stream) { av_packet_unref(dec.pkt); continue; }
-            int send = avcodec_send_packet(dec.ctx, dec.pkt);
-            av_packet_unref(dec.pkt);
+            if (av_read_frame(live.fmt, live.pkt) < 0) { eof = true; break; }
+            if (live.pkt->stream_index != live.stream) { av_packet_unref(live.pkt); continue; }
+            int send = avcodec_send_packet(live.ctx, live.pkt);
+            av_packet_unref(live.pkt);
             if (send < 0 && send != AVERROR(EAGAIN)) continue;
-            while (avcodec_receive_frame(dec.ctx, dec.frame) == 0) {
+            while (avcodec_receive_frame(live.ctx, live.frame) == 0) {
                 if (stop.load() || pause.load() || task.gen != gen.load()) return;
-                AVFrame* src = DownloadFrame(dec.hw, dec.frame);
+                AVFrame* src = DownloadFrame(live.hw, live.frame);
                 if (!src || src->width <= 0 || src->height <= 0) continue;
-                if (!dec.sws) {
+                if (!live.sws) {
                     int edge = std::max(src->width, src->height);
-                    dw = src->width;
-                    dh = src->height;
+                    live.dw = src->width;
+                    live.dh = src->height;
                     if (edge > 960) {
                         double s = 960.0 / (double)edge;
-                        dw = std::max(2, (int)std::lround(src->width * s) & ~1);
-                        dh = std::max(2, (int)std::lround(src->height * s) & ~1);
+                        live.dw = std::max(2, (int)std::lround(src->width * s) & ~1);
+                        live.dh = std::max(2, (int)std::lround(src->height * s) & ~1);
                     }
-                    dec.sws = sws_getContext(src->width, src->height, (AVPixelFormat)src->format, dw, dh, AV_PIX_FMT_RGBA,
+                    live.sws = sws_getContext(src->width, src->height, (AVPixelFormat)src->format, live.dw, live.dh, AV_PIX_FMT_RGBA,
                                              SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
-                    if (dec.sws && task.media >= 0 && task.media < (int)media.size() && PathIsPng(media[task.media].path))
-                        KeepSwsAlpha(dec.sws);
-                    rgba.assign((size_t)dw * (size_t)dh * 4, 0);
+                    if (live.sws && task.media >= 0 && task.media < (int)media.size() && PathIsPng(media[task.media].path))
+                        KeepSwsAlpha(live.sws);
+                    live.rgba.assign((size_t)live.dw * (size_t)live.dh * 4, 0);
                 }
-                if (!dec.sws || rgba.empty()) return;
-                uint8_t* dstData[1] = { rgba.data() };
-                int dstLines[1] = { dw * 4 };
-                sws_scale(dec.sws, src->data, src->linesize, 0, src->height, dstData, dstLines);
+                if (!live.sws || live.rgba.empty()) return;
+                uint8_t* dstData[1] = { live.rgba.data() };
+                int dstLines[1] = { live.dw * 4 };
+                sws_scale(live.sws, src->data, src->linesize, 0, src->height, dstData, dstLines);
                 bool png = task.media >= 0 && task.media < (int)media.size() && PathIsPng(media[task.media].path);
-                if (!png) OpaqueIfNoAlpha(rgba.data(), dw, dh, dw * 4, (AVPixelFormat)src->format);
+                if (!png) OpaqueIfNoAlpha(live.rgba.data(), live.dw, live.dh, live.dw * 4, (AVPixelFormat)src->format);
                 float pts = 0;
-                if (!task.image && dec.frame->best_effort_timestamp != AV_NOPTS_VALUE)
-                    pts = (float)(dec.frame->best_effort_timestamp * av_q2d(dec.fmt->streams[stream]->time_base));
+                if (!task.image && live.frame->best_effort_timestamp != AV_NOPTS_VALUE)
+                    pts = (float)(live.frame->best_effort_timestamp * av_q2d(live.fmt->streams[live.stream]->time_base));
                 else if (!task.image)
-                    pts = lastKeep < 0 ? resume : lastKeep + 0.033f;
+                    pts = live.lastPts < 0 ? resume : live.lastPts + 0.033f;
                 if (!task.image && pts + 0.04f < resume) continue;
                 if (!task.image && pts > task.to + 0.06f) {
                     MarkDone(task.media, task.from, task.to);
                     return;
                 }
-                if (!task.image && lastKeep >= 0 && pts - lastKeep < 0.028f) continue;
-                if (!MakeRoom(task.media, rgba.size())) { stalled = true; return; }
+                if (!task.image && live.lastPts >= 0 && pts - live.lastPts < 0.028f) continue;
+                if (!MakeRoom(task.media, live.rgba.size())) { stalled = true; return; }
                 stalled = false;
-                std::vector<uint8_t> owned = rgba;
-                Push(task.media, pts, dw, dh, owned, task.gen);
-                lastKeep = pts;
+                std::vector<uint8_t> owned = live.rgba;
+                Push(task.media, pts, live.dw, live.dh, owned, task.gen);
+                live.lastPts = pts;
                 if (task.image) {
                     MarkDone(task.media, task.from, task.to);
+                    live.Close();
                     return;
                 }
             }
         }
-        if (eof && task.gen == gen.load() && !pause.load())
+        if (eof && task.gen == gen.load() && !pause.load()) {
             MarkDone(task.media, task.from, task.to);
+            live.Close();
+        }
     }
 
     void ThreadMain() {
@@ -1051,6 +1086,7 @@ struct PreviewRam {
             std::lock_guard<std::mutex> lk(mu);
             busy = false;
         }
+        live.Close();
 #ifdef _WIN32
         CoUninitialize();
 #endif
@@ -1146,6 +1182,8 @@ struct PreviewRam {
             h = s.h;
             pts = s.frames[best].pts;
         }
+        if (p->hasFrame && p->width == w && p->height == h && std::fabs((float)p->lastPts - pts) < 0.0008f)
+            return true;
         if (!p->ShowRGBA(copy.data(), w, h)) return false;
         p->lastPts = pts;
         return true;
@@ -1177,7 +1215,7 @@ struct PreviewRam {
         struct R { int media; std::string path; float a, b, rank; bool image; };
         std::vector<R> ranges;
         const float nearBehind = 2.0f;
-        const float nearAhead = 14.0f;
+        const float nearAhead = 20.0f;
         const uint64_t fullBudget = 200ull << 20;
         auto proxyBytes = [](float aspect) -> int {
             if (!(aspect > 0.05f)) aspect = 16.0f / 9.0f;
@@ -1217,7 +1255,7 @@ struct PreviewRam {
             bool full = image || est <= fullBudget;
             if (full) {
                 if (clipEnd < time - nearBehind || c.startTime > time + nearAhead) continue;
-            } else if (clipEnd < time - 1.0f || c.startTime > time + 9.0f) {
+            } else if (clipEnd < time - 1.0f || c.startTime > time + 14.0f) {
                 continue;
             }
             R r;
@@ -1229,10 +1267,10 @@ struct PreviewRam {
                 r.b = image ? 0.05f : srcB;
             } else {
                 float visA = std::max(c.startTime, time - 1.0f);
-                float visB = std::min(clipEnd, time + 9.0f);
+                float visB = std::min(clipEnd, time + 14.0f);
                 r.a = std::max(0.0f, c.sourceOffset + (visA - c.startTime) * speed);
                 r.b = c.sourceOffset + (visB - c.startTime) * speed;
-                if (r.b > r.a + 11.0f) r.b = r.a + 11.0f;
+                if (r.b > r.a + 15.0f) r.b = r.a + 15.0f;
                 if (media[c.mediaId].duration > 0.2f && r.b > media[c.mediaId].duration + 0.05f)
                     r.b = media[c.mediaId].duration + 0.05f;
                 if (r.b < r.a + 0.04f) r.b = r.a + 0.04f;
@@ -1327,7 +1365,7 @@ struct PreviewRam {
         auto nearReady = [&](const R& r) {
             if (r.image) return Has(r.media, 0.0f);
             float head = std::min(r.b, r.a + 1.0f);
-            float ahead = std::min(r.b, head + 1.5f);
+            float ahead = std::min(r.b, head + 4.0f);
             return Has(r.media, head) && Has(r.media, ahead);
         };
         for (int i = 0; i < (int)merged.size(); i++) {
@@ -7292,6 +7330,15 @@ void SyncPreview(int topClip, float dt) {
         PumpAudio();
         return;
     }
+    if (playing) {
+        if (!player->hasFrame) {
+            player->Seek(std::max(0.0f, mediaT));
+            player->GrabFrame();
+            if (player->lastPts >= 0.0) shownLocal = (float)player->lastPts;
+        }
+        PumpAudio();
+        return;
+    }
     if (!playing && player->hasFrame && std::fabs(mediaT - shownLocal) <= 0.04f) {
         PumpAudio();
         return;
@@ -7329,7 +7376,7 @@ static void SyncHeld(VideoPlayer*& slot, int& slotClip, int& slotMedia, float& s
         slotClip = clipIdx;
         slotMedia = mid;
         slotShown = mediaT;
-        bool close = image || std::fabs((float)slot->lastPts - mediaT) <= 0.045f;
+        bool close = image || isPlaying || std::fabs((float)slot->lastPts - mediaT) <= 0.045f;
         if (close) return;
     }
     bool sideReady = slot->fmtCtx || (slot->still && slot->hasFrame);
@@ -7361,18 +7408,19 @@ static void SyncHeld(VideoPlayer*& slot, int& slotClip, int& slotMedia, float& s
     bool ahead = slot->lastPts >= 0.0 && mediaT + 0.08f < (float)slot->lastPts;
     bool behind = slot->lastPts < 0.0 || (float)slot->lastPts + 0.08f < mediaT;
     if (isPlaying) {
-        if (slot->lastPts < 0.0 || ahead || (float)slot->lastPts + 1.0f < mediaT) {
+        if (!slot->hasFrame) {
             slot->Seek(std::max(0.0f, mediaT));
             slot->GrabFrame();
         }
+        slotShown = slot->lastPts >= 0.0 ? (float)slot->lastPts : mediaT;
+        return;
     } else if (ahead || behind) {
         if (slot->lastPts < 0.0 || ahead || (float)slot->lastPts + 0.20f < mediaT)
             slot->Seek(std::max(0.0f, mediaT));
         slot->GrabFrame();
     }
     int guard = 0;
-    int cap = isPlaying ? 4 : 80;
-    while (slot->lastPts >= 0.0 && (float)slot->lastPts + 0.0005f < mediaT && guard < cap) {
+    while (slot->lastPts >= 0.0 && (float)slot->lastPts + 0.0005f < mediaT && guard < 80) {
         if (!slot->GrabFrame()) break;
         guard++;
     }
@@ -10811,6 +10859,10 @@ void EnsurePlayerForClip(int clipIdx) {
             shownLocal = mediaT;
             return;
         }
+        if (isPlaying && gRam.Present(p, mid, mediaT)) {
+            shownLocal = mediaT;
+            return;
+        }
         bool ahead = p->lastPts >= 0.0 && mediaT + 0.12f < (float)p->lastPts;
         bool behind = p->lastPts < 0.0 || (float)p->lastPts + 0.45f < mediaT;
         if (!p->hasFrame || ahead || behind) {
@@ -10931,7 +10983,7 @@ void PrefetchUpcoming(int top) {
         if (am < 0 || am >= (int)media.size()) continue;
         if (media[am].type == "image" || media[am].type == "audio") continue;
         float start = clips[i].startTime;
-        if (start < currentTime - 0.2f || start > currentTime + 5.0f) continue;
+        if (start < currentTime - 0.2f || start > currentTime + 8.0f) continue;
         int ai = EnsureAudio(am);
         if (ai < 0 || ai >= (int)audioSrcs.size()) continue;
         if (audioSrcs[ai].nextTime >= 0 || audioSrcs[ai].failed || audioSrcs[ai].noAudio || audioSrcs[ai].atEnd) continue;
@@ -10941,7 +10993,7 @@ void PrefetchUpcoming(int top) {
     int ignored = -1;
     int nowTop = (top >= 0 && top < (int)clips.size()) ? top : TopPictureAt(currentTime, ignored);
     float changeAt = -1.0f;
-    int best = NextVisibleClip(nowTop, currentTime, 5.0f, changeAt);
+    int best = NextVisibleClip(nowTop, currentTime, 8.0f, changeAt);
     if (best < 0) {
         if (playerNext && nextClipIdx >= 0) {
             playerNext->Close();
