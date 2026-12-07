@@ -51,6 +51,13 @@ extern "C" {
 #pragma comment(lib, "windowscodecs.lib")
 #endif
 
+#ifdef _MSC_VER
+// The vcxproj still emits /O2 after any per-file /O1, and that /O2 is what
+// makes CL.exe access-violate on this file. This pragma overrides it.
+#pragma optimize("t", off)
+#pragma optimize("s", on)
+#endif
+
 struct MediaItem {
     std::string path;
     std::string name;

@@ -35,7 +35,7 @@ Sources: `src/main.cpp` (almost all UI, timeline, preview, export), `effects.cpp
 `overlay_fx.cpp`, `rife.cpp` / `rife.h`, `asr.cpp` / `asr.h`,
 `onnxruntime_c_api.h`. CMake: C++17, SDL2 **2.30.8** static via FetchContent,
 ImGui **v1.91.5**, OpenGL, FFmpeg only if `FFMPEG_INCLUDE_DIRS` + `FFMPEG_LIBRARIES`
-(or pkg-config). MSVC flags: `/bigobj /Zm500 /cgthreads1`, and on Release `/d2SSAOptimizer-`. `main.cpp` is compiled `/O1` in Release so MSVC 17.13 does not access-violate (`CL.exe` `-1073741819`) while optimizing that file.
+(or pkg-config). MSVC flags: `/bigobj /Zm500 /cgthreads1`, and on Release `/d2SSAOptimizer-`. The Visual Studio generator still emits `/O2` after a per-file `/O1`, so `src/main.cpp` turns speed optimization off with `#pragma optimize("t", off)` and `#pragma optimize("s", on)`. `/GL-` on that file keeps the pragma from being ignored. That is what stops MSVC 17.13 from access-violating (`CL.exe` `-1073741819`).
 
 **Do not run `cmake --build` in this Linux sandbox.** There is no MSVC. A
 `g++ -std=c++17 -fsyntax-only` of `rife.cpp` is the only local check,
