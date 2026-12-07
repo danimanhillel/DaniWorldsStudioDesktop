@@ -317,7 +317,7 @@ the `K` line. Old projects omit it.
 - Once the on-screen clip has about 1.5s cached ahead, the next clip is cached
   before it. A clip that reaches the end of its audio does not seek again.
 - The clip that is actually on screen is cached before the one underneath it.
-  While playing, no decoder walks more than 4 frames on the UI thread. A cache
+  While playing, a decoder walks at most 24 frames on the UI thread when the picture is behind, so 3x–8x can catch up. A cache
   hit shows that frame. If the cache worker is already reading that file, playback
   does not seek it again on the UI thread (that seek was the hitch on the first
   run). A miss still steps the decoder when the cache is not reading it.
@@ -529,12 +529,16 @@ Subtitles: `selectedSub` plus `subSelection`.
   wins over clips. `WantTextInput` blocks delete.
 - Right-click menu **Mute**, **Fade In**, **Fade Out**, and **Speed** write
   the clicked clip's new value onto every clip in `selection`. Speed choices
-  are 0.25x, 0.5x, 0.75x, 1x, 1.1x, 1.25x, 1.5x, 1.75x, and 2x. A slower
-  speed keeps the same source span and makes the bar longer. **Reverse** is
-  a separate check on that same menu, so it can be on at any of those
-  speeds. It plays that span backward, picture and audio, in preview and
-  export. The bar shows `REV`. Old projects have no reverse flag and stay
-  forward. Transform,
+  are 0.25x, 0.5x, 0.75x, 1x, 1.25x, 1.5x, 2x, 3x, 4x, 6x, and 8x. A slower
+  speed keeps the same source span and makes the bar longer. A faster one
+  shortens it. **Reverse** is a separate check on that same menu, so it can
+  be on at any of those speeds. It plays that span backward, picture and
+  audio, in preview and export. The bar shows `REV`. **Speed Ramp** is its
+  own menu item and opens a panel: Start, Peak, End, and where the peak
+  sits. The clip starts at Start, rises to Peak, then returns to End. The
+  same source span is kept, so a faster ramp shortens the bar. The bar
+  shows `RAMP`. Picking a constant speed turns the ramp off. Old projects
+  have no reverse or ramp flag and stay forward at their saved speed. Transform,
   Color, and Audio Effects still open one clip.
 - Right-click a GS clip: if it is already in the multi-selection, keep that
   selection; otherwise `SelectOnly`. Open the GS panel and the clip menu.
