@@ -4564,7 +4564,9 @@ static void ChromaKey(float r, float g, float b, float sim, float soft, float sp
     if (dom >= t1) k = 1.0f;
     else if (dom > t0) k = (dom - t0) / (t1 - t0);
     float peak = std::max(r, std::max(g, b));
-    if (peak > 0.82f && dom < 0.18f) k = 0.0f;
+    float guard = 0.18f + (sim < 0.0f ? sim * 0.36f : 0.0f);
+    if (guard < 0.0f) guard = 0.0f;
+    if (peak > 0.82f && dom < guard) k = 0.0f;
     orr = r;
     og = g;
     ob = b;
@@ -6524,50 +6526,83 @@ static ImFont* FaceLoaded(int face) {
 static void DrawFacePicker(int& face) {
     if (face < 0 || face >= kFaceCount) face = 0;
     ImGui::TextUnformatted("Face");
-    const float rowH = 40.0f;
+    const float rowH = 48.0f;
     const float boxH = 280.0f;
     float boxW = ImGui::GetContentRegionAvail().x;
     if (boxW < 220.0f) boxW = 220.0f;
     ImVec2 origin = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##facebox", ImVec2(boxW, boxH));
-    const bool hot = ImGui::IsItemHovered();
+    const bool hot = ImGui::IsItemHovered() || ImGui::IsMouseHoveringRect(origin, ImVec2(origin.x + boxW, origin.y + boxH), false);
     const float contentH = rowH * (float)kFaceCount;
     float maxScroll = contentH - boxH;
     if (maxScroll < 0.0f) maxScroll = 0.0f;
     static float scroll = 0.0f;
-    if (hot) scroll -= ImGui::GetIO().MouseWheel * rowH * 3.0f;
-    float ySel = (float)face * rowH;
-    if (ySel < scroll) scroll = ySel;
-    if (ySel + rowH > scroll + boxH) scroll = ySel + rowH - boxH;
+    static int shownFace = -1;
+    static bool dragList = false;
+    static bool dragBar = false;
+    static float dragY = 0.0f;
+    static float dragScroll = 0.0f;
+    if (shownFace != face) {
+        float ySel = (float)face * rowH;
+        if (ySel < scroll) scroll = ySel;
+        else if (ySel + rowH > scroll + boxH) scroll = ySel + rowH - boxH;
+        shownFace = face;
+    }
+    if (hot && !dragBar) scroll -= ImGui::GetIO().MouseWheel * rowH * 3.0f;
+    ImVec2 mouse = ImGui::GetMousePos();
+    ImVec2 boxMax(origin.x + boxW, origin.y + boxH);
+    bool onBar = mouse.x >= boxMax.x - 12.0f && mouse.x <= boxMax.x && mouse.y >= origin.y && mouse.y < boxMax.y;
+    if (hot && ImGui::IsMouseClicked(0)) {
+        dragY = mouse.y;
+        dragScroll = scroll;
+        if (onBar) dragBar = true;
+        else dragList = true;
+    }
+    if (!ImGui::IsMouseDown(0)) {
+        if (dragList && std::fabs(mouse.y - dragY) < 4.0f && mouse.y >= origin.y && mouse.y < boxMax.y) {
+            int row = (int)((mouse.y - origin.y + scroll) / rowH);
+            if (row >= 0 && row < kFaceCount) face = row;
+        }
+        dragList = false;
+        dragBar = false;
+    } else if (dragBar && maxScroll > 0.0f) {
+        float trackH = boxH - 6.0f;
+        float thumbH = trackH * (boxH / contentH);
+        if (thumbH < 18.0f) thumbH = 18.0f;
+        if (thumbH > trackH) thumbH = trackH;
+        float u = (mouse.y - origin.y - thumbH * 0.5f) / (trackH - thumbH);
+        if (u < 0.0f) u = 0.0f;
+        if (u > 1.0f) u = 1.0f;
+        scroll = u * maxScroll;
+    } else if (dragList) {
+        scroll = dragScroll - (mouse.y - dragY);
+    }
     if (scroll < 0.0f) scroll = 0.0f;
     if (scroll > maxScroll) scroll = maxScroll;
-    ImVec2 boxMax(origin.x + boxW, origin.y + boxH);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(origin, boxMax, IM_COL32(16, 16, 20, 255));
     dl->AddRect(origin, boxMax, IM_COL32(78, 78, 90, 255));
-    dl->PushClipRect(ImVec2(origin.x + 1.0f, origin.y + 1.0f), ImVec2(boxMax.x - 10.0f, boxMax.y - 1.0f), true);
+    dl->PushClipRect(ImVec2(origin.x + 1.0f, origin.y + 1.0f), ImVec2(boxMax.x - 12.0f, boxMax.y - 1.0f), true);
     ImFont* ui = ImGui::GetFont();
     float uiSize = ui ? ui->FontSize : 18.0f;
-    ImVec2 mouse = ImGui::GetMousePos();
-    if (hot && ImGui::IsMouseClicked(0)) {
-        int row = (int)((mouse.y - origin.y + scroll) / rowH);
-        if (row >= 0 && row < kFaceCount && mouse.y >= origin.y && mouse.y < boxMax.y)
-            face = row;
-    }
-    int first = (int)(scroll / rowH);
+    int first = (int)(scroll / rowH) - 1;
     if (first < 0) first = 0;
-    for (int i = first; i < kFaceCount; i++) {
+    int last = first + (int)(boxH / rowH) + 3;
+    if (last > kFaceCount) last = kFaceCount;
+    for (int i = first; i < last; i++) {
         float y = origin.y + (float)i * rowH - scroll;
-        if (y >= boxMax.y) break;
         if (i == face)
-            dl->AddRectFilled(ImVec2(origin.x + 1.0f, y), ImVec2(boxMax.x - 10.0f, y + rowH), IM_COL32(32, 72, 128, 255));
+            dl->AddRectFilled(ImVec2(origin.x + 1.0f, y), ImVec2(boxMax.x - 12.0f, y + rowH), IM_COL32(32, 72, 128, 255));
         else if ((i & 1) == 0)
-            dl->AddRectFilled(ImVec2(origin.x + 1.0f, y), ImVec2(boxMax.x - 10.0f, y + rowH), IM_COL32(26, 26, 32, 255));
-        ImFont* show = FaceLoaded(i);
+            dl->AddRectFilled(ImVec2(origin.x + 1.0f, y), ImVec2(boxMax.x - 12.0f, y + rowH), IM_COL32(26, 26, 32, 255));
+    }
+    for (int i = first; i < last; i++) {
+        float y = origin.y + (float)i * rowH - scroll;
+        ImFont* show = FaceFont(i);
         if (show)
-            dl->AddText(show, 22.0f, ImVec2(origin.x + 8.0f, y + 8.0f), IM_COL32(255, 255, 255, 255), "Ag");
+            dl->AddText(show, 26.0f, ImVec2(origin.x + 8.0f, y + 8.0f), IM_COL32(255, 255, 255, 255), "Ag");
         if (ui)
-            dl->AddText(ui, uiSize, ImVec2(origin.x + 78.0f, y + (rowH - uiSize) * 0.5f), IM_COL32(255, 255, 255, 255), FaceName(i));
+            dl->AddText(ui, uiSize, ImVec2(origin.x + 84.0f, y + (rowH - uiSize) * 0.5f), IM_COL32(255, 255, 255, 255), FaceName(i));
     }
     dl->PopClipRect();
     if (maxScroll > 0.0f) {
@@ -6576,8 +6611,8 @@ static void DrawFacePicker(int& face) {
         if (thumbH < 18.0f) thumbH = 18.0f;
         if (thumbH > trackH) thumbH = trackH;
         float thumbY = origin.y + 3.0f + (trackH - thumbH) * (scroll / maxScroll);
-        dl->AddRectFilled(ImVec2(boxMax.x - 7.0f, origin.y + 3.0f), ImVec2(boxMax.x - 3.0f, boxMax.y - 3.0f), IM_COL32(36, 36, 42, 255));
-        dl->AddRectFilled(ImVec2(boxMax.x - 7.0f, thumbY), ImVec2(boxMax.x - 3.0f, thumbY + thumbH), IM_COL32(186, 186, 196, 255));
+        dl->AddRectFilled(ImVec2(boxMax.x - 8.0f, origin.y + 3.0f), ImVec2(boxMax.x - 3.0f, boxMax.y - 3.0f), IM_COL32(36, 36, 42, 255));
+        dl->AddRectFilled(ImVec2(boxMax.x - 8.0f, thumbY), ImVec2(boxMax.x - 3.0f, thumbY + thumbH), IM_COL32(186, 186, 196, 255));
     }
 }
 
@@ -8938,7 +8973,8 @@ static bool BindKey(float sim, float soft, float spill, float opacity) {
             "  float t1 = t0 + 0.03 + soft * 0.40;\n"
             "  float k = smoothstep(t0, max(t0 + 0.001, t1), dom);\n"
             "  float peak = max(c.r, max(c.g, c.b));\n"
-            "  if (peak > 0.82 && dom < 0.18) k = 0.0;\n"
+            "  float guard = 0.18 + min(sim, 0.0) * 0.36;\n"
+            "  if (peak > 0.82 && dom < guard) k = 0.0;\n"
             "  vec3 rgb = c.rgb;\n"
             "  rgb.g -= max(0.0, rgb.g - rb) * spill;\n"
             "  gl_FragColor = vec4(clamp(rgb, 0.0, 1.0), (1.0 - k) * c.a * opacity);\n"
@@ -13364,7 +13400,7 @@ static bool ReadGsLook(const std::string& path, Clip& c) {
     c.gsScale = LimRange(size, 0.05f, 4.0f);
     c.gsAspect = LimRange(aspect, 0.25f, 4.0f);
     c.gsRot = LimRange(rot, -180.0f, 180.0f);
-    c.keySim = Clamp01(sim);
+    c.keySim = LimRange(sim, -0.5f, 1.0f);
     c.keySoft = Clamp01(soft);
     c.keySpill = Clamp01(spill);
     c.gsOpacity = Clamp01(opacity);
@@ -14636,7 +14672,7 @@ bool LoadProject(const std::string& path) {
             int mute = 0, fit = 0;
             int n = sscanf(line, "K %f %f %f %f %f %f %d %f %f %f %d %f %f", &a, &b, &ck, &x, &y, &sc, &mute, &op, &aspect, &rot, &fit, &shade, &thick);
             if (n >= 3) {
-                clips.back().keySim = Clamp01(a);
+                clips.back().keySim = LimRange(a, -0.5f, 1.0f);
                 clips.back().keySoft = Clamp01(b);
                 clips.back().keySpill = Clamp01(ck);
             }
@@ -17979,7 +18015,7 @@ int main(int argc, char* argv[]) {
                 ImGui::Separator();
                 DrawPictureControls(c);
                 ImGui::Separator();
-                SliderTyped("Similarity", &c.keySim, 0.0f, 1.0f, "%.2f");
+                SliderTyped("Similarity", &c.keySim, -0.50f, 1.0f, "%.2f");
                 SliderTyped("Softness", &c.keySoft, 0.0f, 1.0f, "%.2f");
                 SliderTyped("Spill", &c.keySpill, 0.0f, 1.0f, "%.2f");
                 SliderTyped("Opacity", &c.gsOpacity, 0.0f, 1.0f, "%.2f");
