@@ -6518,22 +6518,30 @@ static ImFont* FaceLoaded(int face) {
 static void DrawFacePicker(int& face) {
     if (face < 0 || face >= kFaceCount) face = 0;
     ImGui::TextUnformatted("Face");
-    ImGui::BeginChild("##facelist", ImVec2(360.0f, 248.0f), true);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.96f, 0.94f, 0.90f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.99f, 0.86f, 0.42f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1.0f, 0.93f, 0.70f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.96f, 0.76f, 0.24f, 1.0f));
+    ImGui::BeginChild("##facelist", ImVec2(360.0f, 300.0f), true);
     for (int i = 0; i < kFaceCount; i++) {
         ImGui::PushID(i);
         bool on = face == i;
-        if (ImGui::Selectable("##face", on, 0, ImVec2(0.0f, 36.0f))) face = i;
+        if (ImGui::Selectable("##face", on, 0, ImVec2(0.0f, 52.0f))) face = i;
         if (on && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY(0.5f);
         ImVec2 a = ImGui::GetItemRectMin();
+        ImVec2 b = ImGui::GetItemRectMax();
         ImDrawList* dl = ImGui::GetWindowDrawList();
+        dl->PushClipRect(a, b, true);
         ImFont* show = FaceLoaded(i);
+        ImU32 ink = IM_COL32(22, 18, 16, 255);
         if (show)
-            dl->AddText(show, 26.0f, ImVec2(a.x + 8.0f, a.y + 4.0f), IM_COL32(245, 245, 248, 255), "Ag");
-        dl->AddText(ImVec2(a.x + (show ? 78.0f : 8.0f), a.y + 10.0f),
-                    show ? IM_COL32(176, 182, 196, 255) : IM_COL32(150, 150, 158, 255), FaceName(i));
+            dl->AddText(show, 34.0f, ImVec2(a.x + 10.0f, a.y + 8.0f), ink, "Ag");
+        dl->AddText(ImVec2(a.x + (show ? 92.0f : 10.0f), a.y + 16.0f), ink, FaceName(i));
+        dl->PopClipRect();
         ImGui::PopID();
     }
     ImGui::EndChild();
+    ImGui::PopStyleColor(4);
 }
 
 static const ImFontGlyph* TakeGlyph(int face, unsigned cp, ImFont*& used) {
