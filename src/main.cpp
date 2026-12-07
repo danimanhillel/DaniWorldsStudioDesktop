@@ -11529,6 +11529,7 @@ static bool PanelUnderPointer(bool& keepOv, bool& keepGs) {
     if (!strcmp(n, "Bus grade") || !strcmp(n, "Subtitle") || !strcmp(n, "Subtitle style")
         || !strcmp(n, "Audio Effects") || !strcmp(n, "Clip color") || !strcmp(n, "Library clip")
         || !strcmp(n, "Title") || (strstr(n, "###Title") != nullptr) || !strcmp(n, "Animation")
+        || !strcmp(n, "Speed Ramp")
         || (strstr(n, "###ClipFx") != nullptr) || (strstr(n, "###Mask") != nullptr))
         return true;
     return false;
@@ -17606,12 +17607,13 @@ int main(int argc, char* argv[]) {
                         ResetAudioSync();
 #endif
                     }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Ramp...", nullptr, c.ramp)) {
+                        rampClip = contextClip;
+                        rampOpen = true;
+                        openedPanelThisFrame = true;
+                    }
                     ImGui::EndMenu();
-                }
-                if (ImGui::MenuItem("Speed Ramp")) {
-                    rampClip = contextClip;
-                    rampOpen = true;
-                    openedPanelThisFrame = true;
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Audio Effects")) {

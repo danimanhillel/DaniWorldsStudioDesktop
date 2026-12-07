@@ -104,5 +104,10 @@ if(WIN32)
 endif()
 
 if(MSVC)
-    target_compile_options(DaniWorldsStudioDesktop PRIVATE /bigobj /Zm300)
+    # main.cpp is one large translation unit. MSVC 17.13 access-violates
+    # (CL.exe -1073741819) in the SSA optimizer while building it at /O2.
+    target_compile_options(DaniWorldsStudioDesktop PRIVATE /bigobj /Zm500 /cgthreads1
+        $<$<CONFIG:Release>:/d2SSAOptimizer->)
+    set_source_files_properties(src/main.cpp PROPERTIES
+        COMPILE_OPTIONS "$<$<CONFIG:Release>:/O1>")
 endif()

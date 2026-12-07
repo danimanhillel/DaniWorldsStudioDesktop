@@ -35,7 +35,7 @@ Sources: `src/main.cpp` (almost all UI, timeline, preview, export), `effects.cpp
 `overlay_fx.cpp`, `rife.cpp` / `rife.h`, `asr.cpp` / `asr.h`,
 `onnxruntime_c_api.h`. CMake: C++17, SDL2 **2.30.8** static via FetchContent,
 ImGui **v1.91.5**, OpenGL, FFmpeg only if `FFMPEG_INCLUDE_DIRS` + `FFMPEG_LIBRARIES`
-(or pkg-config). MSVC flags: `/bigobj /Zm300`.
+(or pkg-config). MSVC flags: `/bigobj /Zm500 /cgthreads1`, and on Release `/d2SSAOptimizer-`. `main.cpp` is compiled `/O1` in Release so MSVC 17.13 does not access-violate (`CL.exe` `-1073741819`) while optimizing that file.
 
 **Do not run `cmake --build` in this Linux sandbox.** There is no MSVC. A
 `g++ -std=c++17 -fsyntax-only` of `rife.cpp` is the only local check,
@@ -360,7 +360,8 @@ is dragged.
 - Child windows are named `Editor/...`, so `ForeignName` is **false** for them.
   `TimelinePointerBusy` skips child windows and does not treat `Editor*` as foreign.
 - `PanelUnderPointer` is exactly: Transform, Green screen, Overlay, Bus grade,
-  Subtitle, Subtitle style, Audio Effects, Clip color, Library clip, Title.
+  Subtitle, Subtitle style, Audio Effects, Clip color, Library clip, Title,
+  Animation, Speed Ramp, and the ClipFx / Mask windows.
   **Do not** add menu popups to that list.
 - The preview FRAME scissor is static. Do not let a floating panel change it. The exception is the large preview. A button under the monitor (four corner arrows, left of the playback row) opens it. A full-screen dim sits behind a window inset about 10% on each side. The dim does not take mouse input. The picture window is focused every frame so its buttons and scrubber get the click; do not put `NoBringToFrontOnFocus` back on it. That window's picture rect replaces the scissor until it closes. The playback buttons and the timeline scrubber sit under the picture, outside that rect. A **Close** button is at the top right. Escape closes only this window; it must not quit the app. A click outside the window also closes it. `RenderFloatingOnTop` skips `##previewdim` and `##previewstage`. After the other panels are repainted, those two windows are drawn again and the picture is blitted a second time, or the black fill covers the video. `previewScrub` moves the playhead, not `draggingPlayhead`. Do not use `ImGuiCond_Always` or `SetNextWindowFocus` on the other panels. The large preview is positioned every frame because it tracks the window size.
 - `PlacePanel` positions with `ImGuiCond_Appearing` only. Do not use
@@ -533,9 +534,9 @@ Subtitles: `selectedSub` plus `subSelection`.
   speed keeps the same source span and makes the bar longer. A faster one
   shortens it. **Reverse** is a separate check on that same menu, so it can
   be on at any of those speeds. It plays that span backward, picture and
-  audio, in preview and export. The bar shows `REV`. **Speed Ramp** is its
-  own menu item and opens a panel: Start, Peak, End, and where the peak
-  sits. The clip starts at Start, rises to Peak, then returns to End. The
+  audio, in preview and export. The bar shows `REV`. **Ramp...** is the last
+  item inside that same Speed menu (checkmark while it is on) and opens the
+  Speed Ramp panel: Start, Peak, End, and where the peak sits. The clip starts at Start, rises to Peak, then returns to End. The
   same source span is kept, so a faster ramp shortens the bar. The bar
   shows `RAMP`. Picking a constant speed turns the ramp off. Old projects
   have no reverse or ramp flag and stay forward at their saved speed. Transform,
