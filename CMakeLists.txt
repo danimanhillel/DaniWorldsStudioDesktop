@@ -105,13 +105,13 @@ endif()
 
 if(MSVC)
     # main.cpp is one large translation unit. MSVC 17.13 access-violates
-    # (CL.exe -1073741819) in the SSA optimizer while building it at /O2.
-    # The Visual Studio generator writes /O2 into <Optimization>, which is
-    # emitted after AdditionalOptions, so a per-file /O1 there does not win.
-    # src/main.cpp turns speed opts off with a pragma. /GL- keeps that pragma
-    # from being ignored.
+    # (CL.exe -1073741819) while optimizing it. A generator expression is
+    # not mapped to the vcxproj Optimization property, so /O2 from the
+    # Release config still wins. A bare /Od is mapped to Disabled for this
+    # file only. The pragma at the top of main.cpp keeps it off even if a
+    # later flag slips through.
     target_compile_options(DaniWorldsStudioDesktop PRIVATE /bigobj /Zm500 /cgthreads1
         $<$<CONFIG:Release>:/d2SSAOptimizer->)
     set_source_files_properties(src/main.cpp PROPERTIES
-        COMPILE_OPTIONS "$<$<CONFIG:Release>:/O1;/GL->")
+        COMPILE_OPTIONS "/Od;/Ob0;/GL-")
 endif()

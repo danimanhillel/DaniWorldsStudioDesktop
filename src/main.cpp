@@ -52,10 +52,9 @@ extern "C" {
 #endif
 
 #ifdef _MSC_VER
-// The vcxproj still emits /O2 after any per-file /O1, and that /O2 is what
-// makes CL.exe access-violate on this file. This pragma overrides it.
-#pragma optimize("t", off)
-#pragma optimize("s", on)
+// MSVC 17.13 access-violates while optimizing this translation unit.
+// Later pragmas must not turn optimization back on.
+#pragma optimize("", off)
 #endif
 
 struct MediaItem {
@@ -7740,9 +7739,6 @@ void ExportSession::Step() {
     status = buf;
     previewStatus = status;
 }
-#ifdef _MSC_VER
-#pragma optimize("", on)
-#endif
 
 void ExportSession::SealPass() {
     if (actx && swr) DrainAudio(true);
@@ -18803,6 +18799,3 @@ int main(int argc, char* argv[]) {
     SDL_Quit();
     return 0;
 }
-#ifdef _MSC_VER
-#pragma optimize("", on)
-#endif
