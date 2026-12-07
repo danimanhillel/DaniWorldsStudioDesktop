@@ -7388,8 +7388,8 @@ void ExportSession::Step() {
         auto blitClip = [&](int ci, double when) {
             if (ci < 0 || ci >= (int)clips.size()) return false;
             const Clip& c = clips[ci];
-            float speed = RampSpeedAt(c, (float)local);
             double local = ClipLocalTime(ci, (float)when);
+            float speed = RampSpeedAt(c, (float)local);
             double mediaT = ClipMediaAt(c, (float)local);
             float cover = OpacityAt(c, (float)local);
             std::vector<uint8_t> mid;
