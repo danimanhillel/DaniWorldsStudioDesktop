@@ -9308,6 +9308,7 @@ static void DragXform(int clip, int top) {
 }
 
 static void DrawXformChrome(int top, int plate) {
+    if (selectedTitle >= 0) return;
     if (!xformOpen || !XformOnScreen(xformClip, top, plate)) return;
     XformGeom g = MakeXformGeom(xformClip, top);
     if (!g.ok) return;
@@ -11152,8 +11153,10 @@ static void UpdateTitlePlace() {
         CenterGuideSet(hitX, hitY);
     } else if (!ImGui::IsMouseDown(0)) {
         titlePosDrag = false;
-    } else if (ImGui::IsMouseClicked(0) && !ImGui::GetIO().WantTextInput && TitleWordsHit(m)) {
-        titlePosDrag = true;
+    } else if (ImGui::IsMouseClicked(0) && !ImGui::GetIO().WantTextInput && !TimelinePointerBusy()) {
+        bool inFrame = m.x >= previewFrameMin.x && m.y >= previewFrameMin.y
+            && m.x <= previewFrameMax.x && m.y <= previewFrameMax.y;
+        if (inFrame) titlePosDrag = true;
     }
 }
 
@@ -15872,10 +15875,14 @@ int main(int argc, char* argv[]) {
             xformDrag = 0;
             if (centerDragKind == 1) CenterDragStop();
         }
-        if (!TimelinePointerBusy() && ImGui::IsMouseClicked(0) && ovDragMode == 0 && xformDrag == 0) {
+        bool titleOwnsPreview = selectedTitle >= 0 && selectedTitle < (int)titles.size();
+        if (!titleOwnsPreview && !TimelinePointerBusy() && ImGui::IsMouseClicked(0) && ovDragMode == 0 && xformDrag == 0) {
             ImVec2 m = ImGui::GetMousePos();
             if (m.x >= previewFrameMin.x && m.y >= previewFrameMin.y && m.x <= previewFrameMax.x && m.y <= previewFrameMax.y) {
+                bool clipOwns = selectedClip >= 0 || !selection.empty();
                 for (int i = (int)gOverlays.size() - 1; i >= 0; --i) {
+                    if (gOverlaySel >= 0 && i != gOverlaySel) continue;
+                    if (clipOwns && gOverlaySel != i) continue;
                     const OverlayFx& o = gOverlays[i];
                     if (currentTime < o.start || currentTime >= o.start + o.duration) continue;
                     float ax, ay, bx, by;
@@ -15887,15 +15894,17 @@ int main(int argc, char* argv[]) {
                     if (m.x >= ax && m.x <= bx && m.y >= ay && m.y <= by) { FocusOverlay(i); ovDragMode = 1; ovDragIndex = i; break; }
                 }
 #ifdef HAVE_FFMPEG
-                if (ovDragMode == 0 && xformOpen && XformOnScreen(xformClip, topClip, previewPlate)) {
+                bool xformOwns = xformClip == selectedClip || IsSelected(xformClip);
+                if (ovDragMode == 0 && xformOpen && xformOwns && XformOnScreen(xformClip, topClip, previewPlate)) {
                     int hit = HitXform(xformClip, topClip, m);
                     if (hit) xformDrag = hit;
                 }
-                if (ovDragMode == 0 && xformDrag == 0 && maskOpen && maskClip >= 0 && maskClip < (int)clips.size() && !clips[maskClip].masks.empty())
+                bool maskOwns = maskClip == selectedClip || IsSelected(maskClip);
+                if (ovDragMode == 0 && xformDrag == 0 && maskOpen && maskOwns && maskClip >= 0 && maskClip < (int)clips.size() && !clips[maskClip].masks.empty())
                     maskDrag = 1;
 #endif
             }
-        } else if (!TimelinePointerBusy() && ovDragMode && ImGui::IsMouseDown(0) && ovDragIndex >= 0 && ovDragIndex < (int)gOverlays.size()) {
+        } else if (!titleOwnsPreview && !TimelinePointerBusy() && ovDragMode && ImGui::IsMouseDown(0) && ovDragIndex >= 0 && ovDragIndex < (int)gOverlays.size()) {
             OverlayFx& o = gOverlays[ovDragIndex];
             float fw = std::max(1.0f, previewFrameMax.x - previewFrameMin.x);
             float fh = std::max(1.0f, previewFrameMax.y - previewFrameMin.y);
@@ -15956,7 +15965,7 @@ int main(int argc, char* argv[]) {
             }
         }
 #ifdef HAVE_FFMPEG
-        else if (!TimelinePointerBusy() && maskOpen && maskDrag && ImGui::IsMouseDown(0)
+        else if (!titleOwnsPreview && !TimelinePointerBusy() && maskOpen && maskDrag && ImGui::IsMouseDown(0)
                  && maskClip >= 0 && maskClip < (int)clips.size() && !clips[maskClip].masks.empty()) {
             if (maskWhich < 0 || maskWhich >= (int)clips[maskClip].masks.size()) maskWhich = 0;
             ClipMask& m = clips[maskClip].masks[maskWhich];
@@ -15970,7 +15979,7 @@ int main(int argc, char* argv[]) {
             if (m.y < -1.5f) m.y = -1.5f;
             if (m.y > 1.5f) m.y = 1.5f;
         }
-        else if (!TimelinePointerBusy() && xformOpen && xformDrag && ImGui::IsMouseDown(0)) {
+        else if (!titleOwnsPreview && !TimelinePointerBusy() && xformOpen && xformDrag && ImGui::IsMouseDown(0)) {
             DragXform(xformClip, topClip);
         }
 #endif
