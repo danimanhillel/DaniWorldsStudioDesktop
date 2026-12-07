@@ -6524,30 +6524,61 @@ static ImFont* FaceLoaded(int face) {
 static void DrawFacePicker(int& face) {
     if (face < 0 || face >= kFaceCount) face = 0;
     ImGui::TextUnformatted("Face");
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.08f, 0.10f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.16f, 0.34f, 0.58f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.20f, 0.40f, 0.66f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.14f, 0.30f, 0.52f, 1.0f));
-    ImGui::BeginChild("##facelist", ImVec2(360.0f, 300.0f), true);
-    for (int i = 0; i < kFaceCount; i++) {
-        ImGui::PushID(i);
-        bool on = face == i;
-        if (ImGui::Selectable("##face", on, 0, ImVec2(0.0f, 52.0f))) face = i;
-        if (on && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY(0.5f);
-        ImVec2 a = ImGui::GetItemRectMin();
-        ImVec2 b = ImGui::GetItemRectMax();
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        dl->PushClipRect(a, b, true);
-        ImFont* show = FaceLoaded(i);
-        ImU32 ink = IM_COL32(255, 255, 255, 255);
-        if (show)
-            dl->AddText(show, 34.0f, ImVec2(a.x + 10.0f, a.y + 8.0f), ink, "Ag");
-        dl->AddText(ImVec2(a.x + (show ? 92.0f : 10.0f), a.y + 16.0f), ink, FaceName(i));
-        dl->PopClipRect();
-        ImGui::PopID();
+    const float rowH = 40.0f;
+    const float boxH = 280.0f;
+    float boxW = ImGui::GetContentRegionAvail().x;
+    if (boxW < 220.0f) boxW = 220.0f;
+    ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##facebox", ImVec2(boxW, boxH));
+    const bool hot = ImGui::IsItemHovered();
+    const float contentH = rowH * (float)kFaceCount;
+    float maxScroll = contentH - boxH;
+    if (maxScroll < 0.0f) maxScroll = 0.0f;
+    static float scroll = 0.0f;
+    if (hot) scroll -= ImGui::GetIO().MouseWheel * rowH * 3.0f;
+    float ySel = (float)face * rowH;
+    if (ySel < scroll) scroll = ySel;
+    if (ySel + rowH > scroll + boxH) scroll = ySel + rowH - boxH;
+    if (scroll < 0.0f) scroll = 0.0f;
+    if (scroll > maxScroll) scroll = maxScroll;
+    ImVec2 boxMax(origin.x + boxW, origin.y + boxH);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(origin, boxMax, IM_COL32(16, 16, 20, 255));
+    dl->AddRect(origin, boxMax, IM_COL32(78, 78, 90, 255));
+    dl->PushClipRect(ImVec2(origin.x + 1.0f, origin.y + 1.0f), ImVec2(boxMax.x - 10.0f, boxMax.y - 1.0f), true);
+    ImFont* ui = ImGui::GetFont();
+    float uiSize = ui ? ui->FontSize : 18.0f;
+    ImVec2 mouse = ImGui::GetMousePos();
+    if (hot && ImGui::IsMouseClicked(0)) {
+        int row = (int)((mouse.y - origin.y + scroll) / rowH);
+        if (row >= 0 && row < kFaceCount && mouse.y >= origin.y && mouse.y < boxMax.y)
+            face = row;
     }
-    ImGui::EndChild();
-    ImGui::PopStyleColor(4);
+    int first = (int)(scroll / rowH);
+    if (first < 0) first = 0;
+    for (int i = first; i < kFaceCount; i++) {
+        float y = origin.y + (float)i * rowH - scroll;
+        if (y >= boxMax.y) break;
+        if (i == face)
+            dl->AddRectFilled(ImVec2(origin.x + 1.0f, y), ImVec2(boxMax.x - 10.0f, y + rowH), IM_COL32(32, 72, 128, 255));
+        else if ((i & 1) == 0)
+            dl->AddRectFilled(ImVec2(origin.x + 1.0f, y), ImVec2(boxMax.x - 10.0f, y + rowH), IM_COL32(26, 26, 32, 255));
+        ImFont* show = FaceLoaded(i);
+        if (show)
+            dl->AddText(show, 22.0f, ImVec2(origin.x + 8.0f, y + 8.0f), IM_COL32(255, 255, 255, 255), "Ag");
+        if (ui)
+            dl->AddText(ui, uiSize, ImVec2(origin.x + 78.0f, y + (rowH - uiSize) * 0.5f), IM_COL32(255, 255, 255, 255), FaceName(i));
+    }
+    dl->PopClipRect();
+    if (maxScroll > 0.0f) {
+        float trackH = boxH - 6.0f;
+        float thumbH = trackH * (boxH / contentH);
+        if (thumbH < 18.0f) thumbH = 18.0f;
+        if (thumbH > trackH) thumbH = trackH;
+        float thumbY = origin.y + 3.0f + (trackH - thumbH) * (scroll / maxScroll);
+        dl->AddRectFilled(ImVec2(boxMax.x - 7.0f, origin.y + 3.0f), ImVec2(boxMax.x - 3.0f, boxMax.y - 3.0f), IM_COL32(36, 36, 42, 255));
+        dl->AddRectFilled(ImVec2(boxMax.x - 7.0f, thumbY), ImVec2(boxMax.x - 3.0f, thumbY + thumbH), IM_COL32(186, 186, 196, 255));
+    }
 }
 
 static const ImFontGlyph* TakeGlyph(int face, unsigned cp, ImFont*& used) {
