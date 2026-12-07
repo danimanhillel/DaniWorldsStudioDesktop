@@ -6518,10 +6518,10 @@ static ImFont* FaceLoaded(int face) {
 static void DrawFacePicker(int& face) {
     if (face < 0 || face >= kFaceCount) face = 0;
     ImGui::TextUnformatted("Face");
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.96f, 0.94f, 0.90f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.99f, 0.86f, 0.42f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1.0f, 0.93f, 0.70f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.96f, 0.76f, 0.24f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.08f, 0.08f, 0.10f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.16f, 0.34f, 0.58f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.20f, 0.40f, 0.66f, 1.0f));
+    ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.14f, 0.30f, 0.52f, 1.0f));
     ImGui::BeginChild("##facelist", ImVec2(360.0f, 300.0f), true);
     for (int i = 0; i < kFaceCount; i++) {
         ImGui::PushID(i);
@@ -6533,7 +6533,7 @@ static void DrawFacePicker(int& face) {
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->PushClipRect(a, b, true);
         ImFont* show = FaceLoaded(i);
-        ImU32 ink = IM_COL32(22, 18, 16, 255);
+        ImU32 ink = IM_COL32(255, 255, 255, 255);
         if (show)
             dl->AddText(show, 34.0f, ImVec2(a.x + 10.0f, a.y + 8.0f), ink, "Ag");
         dl->AddText(ImVec2(a.x + (show ? 92.0f : 10.0f), a.y + 16.0f), ink, FaceName(i));
