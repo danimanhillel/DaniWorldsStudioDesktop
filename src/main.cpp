@@ -11126,6 +11126,8 @@ static bool TitleWordsHit(const ImVec2& m) {
     return RectHit(titleHit, ImVec2(lx, ly));
 }
 
+bool TimelinePointerBusy();
+
 static void UpdateTitlePlace() {
     if (selectedTitle < 0 || selectedTitle >= (int)titles.size() || !previewFrameValid) {
         if (!ImGui::IsMouseDown(0)) titlePosDrag = false;
