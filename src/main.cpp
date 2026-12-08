@@ -15319,15 +15319,15 @@ int main(int argc, char* argv[]) {
         if (!io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 22.0f, &uiCfg, ranges))
             io.Fonts->AddFontDefault();
         ImFontConfig subCfg;
-        subCfg.OversampleH = 3;
-        subCfg.OversampleV = 3;
+        subCfg.OversampleH = 1;
+        subCfg.OversampleV = 1;
         subCfg.PixelSnapH = false;
         subtitleFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 160.0f, &subCfg, ranges);
         if (!subtitleFont)
             subtitleFont = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\arial.ttf", 160.0f, &subCfg, ranges);
         ImFontConfig lookCfg;
-        lookCfg.OversampleH = 2;
-        lookCfg.OversampleV = 2;
+        lookCfg.OversampleH = 1;
+        lookCfg.OversampleV = 1;
         lookCfg.PixelSnapH = false;
         auto addFace = [&](const char* const* paths, int count, const ImWchar* glyphs) -> ImFont* {
             for (int i = 0; i < count; i++) {

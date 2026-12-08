@@ -637,7 +637,7 @@ Phases:
 Subtitles: burned during phase 0 only when `burnSubs && !rifeOn`. If RIFE is on,
 they burn inside `StepRife`, on the full-rate frames. `StampGlyph` samples the atlas with bilinear alpha. A
 sample that leaves that glyph's quad is 0, so the border cannot pick up the
-next letter in the atlas. Do not put the eight nearest-neighbor copies back, and do not put the 16-copy circle back on subtitles. Subtitles use the grown shadow and soft edge, in preview and export, and the font texture is `GL_LINEAR`. The subtitle face is Segoe UI at 160px.
+next letter in the atlas. Do not put the eight nearest-neighbor copies back, and do not put the 16-copy circle back on subtitles. Subtitles use the grown shadow and soft edge, in preview and export, and the font texture is `GL_LINEAR`. The subtitle face is Segoe UI at 160px. That face and the 128px title faces are rasterized with oversampling 1. Oversampling 2 or 3 made the ImGui atlas taller than 16384, which is Intel UHD's texture limit. The atlas then failed to upload, ImGui drew nothing, and only the raw GL display frame stayed on screen. An NVIDIA card accepts a taller atlas, so the same build looked fine there. Do not turn that oversampling back on.
 Titles use that same grown edge, not a circle of copies. An opacity argument on `StampGlyph` defaults to 1 and must not change the subtitle stroke.
 
 `CloseAll` deletes `*.rife-tmp.mp4` and calls `RifeShutdown()` if RIFE was on.
